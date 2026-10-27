@@ -1,0 +1,30 @@
+{
+  "parameters": {
+    "frequency_hz": 4700.0,
+    "minimum_frequency_hz": 4700.0,
+    "maximum_frequency_hz": 5100.0,
+    "resonator_q": 1200,
+    "loop_bandwidth_hz": 100,
+    "loop_order": 1,
+    "cic_rate": 32767,
+    "cic_bit_shift": 24,
+    "pll_delay_turns": 0.0,
+    "drive_amplitude_fraction": 0.3,
+    "feedback_delay": 0.0,
+    "feedback_gain": 0.0,
+    "mode": {
+      "run": true,
+      "enable_agc": true,
+      "send_data_to_pc": true,
+      "run_nco_at_fixed_frequency": true,
+      "impulse": false,
+      "input_source": 0,
+      "signal_of_interest": 4,
+      "dac_a_output": 1,
+      "dac_b_output": 0,
+      "pll_datarate_decimation": 0
+    }
+  },
+  "backend": "FPGAController",
+  "preset": "verified_channel_A_sweep"
+}

@@ -1,0 +1,13 @@
+{
+  "id": 20,
+  "drive": 0.6,
+  "repeat": 3,
+  "status": "failed",
+  "folder": "run_0020",
+  "stage": "warmup",
+  "error": "PLL frequency reached capture boundary",
+  "started_at_utc": "2026-10-26T13:08:46.712225+00:00",
+  "f0_hz": 48172.04317077994,
+  "q": 89.87842023697105,
+  "finished_at_utc": "2026-10-26T13:10:46.520564+00:00"
+}

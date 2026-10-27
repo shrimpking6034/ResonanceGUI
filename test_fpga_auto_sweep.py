@@ -190,6 +190,61 @@ class AutoSweepTests(unittest.TestCase):
         self.assertEqual(worker.records[0]["status"], "ambiguous")
         self.assertFalse(any(s["stage"].startswith("fine") for s in worker.records[0]["stages"]))
 
+    def test_manual_selection_skips_ambiguous_coarse_and_fits_selected_peak(self):
+        worker = self.worker(SyntheticController(centers=(970, 1030)),
+                             replace(self.settings, last_mode=1))
+        worker.manual_selection = (970., 20.)
+        with patch.object(SweepWorker, "_pause", lambda *args: None):
+            worker.run()
+        record = worker.records[0]
+        self.assertEqual(record["manual_peak_hz"], 970.)
+        self.assertEqual(record["stages"][0]["stage"], "fine")
+        self.assertLess(abs(record["f0_hz"]-970), 1)
+        self.assertFalse(worker.controller.running)
+        _, stages = load_auto_session(self.directory)
+        self.assertTrue(all(s["stage"].startswith("fine") for s in stages))
+
+    def test_complex_background_does_not_require_absolute_amplitude_crossings(self):
+        controller = SyntheticController(centers=(1000,))
+        response = controller.complex_response
+        controller.complex_response = lambda f, count: 3000 + response(f, count)
+        worker = self.worker(controller, replace(self.settings, last_mode=1))
+        with patch.object(SweepWorker, "_pause", lambda *args: None):
+            worker.run()
+        record = worker.records[0]
+        self.assertEqual(record["status"], "complete", record)
+        self.assertTrue(any("−3 dB" in note for note in record["notes"]))
+
+    def test_gui_manual_fine_preserves_source_session(self):
+        import resonance_gui as base
+        from resonance_fpga_gui import FPGAMainWindow
+        worker = self.worker()
+        with patch.object(SweepWorker, "_pause", lambda *args: None):
+            worker.run()
+        original = (self.directory/"session.json").read_bytes()
+        with patch.object(base, "STATE_DIR", Path(self.temp.name)/"state"), \
+             patch.object(FPGAMainWindow, "_connect_hardware", lambda w: None):
+            window = FPGAMainWindow()
+            try:
+                window.fpga = SyntheticController()
+                window.open_auto_session(directory=self.directory)
+                window.auto_view.setCurrentIndex(1)
+                window.auto_manual_frequency.setValue(1000)
+                window.auto_manual_half.setValue(30)
+                with patch.object(window, "_auto_configuration", return_value=(self.settings,
+                        __import__('beam_modes').TubeBeam(.06,.0008,.0006,193e9,7930,1.2),
+                        self.modes, build_mode_plans(self.modes, self.settings))), \
+                     patch.object(SweepWorker, "_pause", lambda *args: None):
+                    window.start_manual_auto_fine()
+                    self.assertTrue(window.auto_worker.wait(15000))
+                    self.app.processEvents()
+                self.assertNotEqual(window.auto_directory, self.directory)
+                self.assertEqual(window.auto_records[0]["manual_peak_hz"], 1000)
+                self.assertEqual((self.directory/"session.json").read_bytes(), original)
+            finally:
+                window.fpga = None
+                window.close()
+
     def test_dominant_peak_near_edge_beats_smaller_theory_neighbor(self):
         f = np.arange(9800, 12001, 10, dtype=float)
         small = 5*np.exp(-((f-10800)/180)**2)

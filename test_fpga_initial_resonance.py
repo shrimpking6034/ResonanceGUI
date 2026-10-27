@@ -108,6 +108,8 @@ class InitialResonanceTests(unittest.TestCase):
                 window.start_plotter(); window.start_plotter(baseline=True)
                 self.assertIsNone(window.plotter_worker)
                 self.assertTrue(window._pll_validation_failed)
+                self.assertIn("평탄한 진폭",window.pll_locked_label.text())
+                self.assertNotIn("스윕/피크 선택",window.pll_locked_label.text())
             finally: window.close()
 
     def test_preflight_failure_stops_before_error_calibration(self):

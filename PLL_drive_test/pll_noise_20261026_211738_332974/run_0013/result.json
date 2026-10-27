@@ -1,0 +1,13 @@
+{
+  "id": 13,
+  "drive": 0.3,
+  "repeat": 2,
+  "status": "failed",
+  "folder": "run_0013",
+  "stage": "amplitude_peak",
+  "error": "반복 측정 후에도 잡음 때문에 최대 구간을 구별할 수 없습니다. delay=0.7884188/0.7918365; valley depth=459.2 counts; limit=375.0 counts; observations=2",
+  "started_at_utc": "2026-10-26T12:49:59.053160+00:00",
+  "f0_hz": 48195.949057117105,
+  "q": 91.09703708023285,
+  "finished_at_utc": "2026-10-26T12:52:37.441367+00:00"
+}

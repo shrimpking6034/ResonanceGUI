@@ -1,0 +1,2 @@
+﻿id,drive,repeat,status,stage,f0_hz,q,detrended_std_hz,raw_std_hz,drift_hz_per_s,allan_tau_s,allan_hz,samples,host_delivery_rate_hz,jump_count,delay_strategy,amplitude_peak_confirmed,tracking_ready,error,quality_note,folder
+1,0.6,1,running,pending,,,,,,,,,,,error_zero,,,,,run_0001

@@ -16,7 +16,7 @@ from PyQt5.QtWidgets import QApplication, QFileDialog, QMessageBox
 from fpga_backend import FPGAController, StreamBatch
 from fpga_transport import NetworkProfile
 import resonance_gui as hf_module
-from resonance_fpga_gui import FPGAMainWindow
+from resonance_fpga_gui import FPGAMainWindow, FPGADelayCalibrationWorker
 
 
 class FakeFPGA(FPGAController):
@@ -138,6 +138,12 @@ class SameLayoutFPGATests(unittest.TestCase):
         self.addCleanup(refinement_patch.stop)
         self.state_temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.state_temp.cleanup)
+        # Hardware-free calibration tests must not pollute real diagnostics.
+        calibration_patch=patch('resonance_fpga_gui.FPGADelayCalibrationWorker',
+            lambda controller,parameters:FPGADelayCalibrationWorker(controller,parameters,
+                directory=Path(self.state_temp.name)/'diagnostics'))
+        calibration_patch.start()
+        self.addCleanup(calibration_patch.stop)
         self.state_patch = patch.object(hf_module, "STATE_DIR",
                                         Path(self.state_temp.name))
         self.state_patch.start()
@@ -152,7 +158,8 @@ class SameLayoutFPGATests(unittest.TestCase):
         with patch.object(FPGAMainWindow, "_connect_hardware", connect):
             window = FPGAMainWindow()
         try:
-            self.assertEqual(window.tabs.count(), 6)
+            self.assertEqual(window.tabs.count(), 8)
+            self.assertEqual(window.tabs.tabText(window.parameter_tab_index), '⑦ Parameter Sweep')
             self.assertEqual(window.pll_order_spin.value(), 1)
             self.assertFalse(window.input_range_spins[0].isEnabled())
             window.f_start_spin.setValue(117000)
@@ -371,7 +378,12 @@ class SameLayoutFPGATests(unittest.TestCase):
             self.assertAlmostEqual(window._last_delay_calibration["fine_step_turns"], 1 / 256)
             self.assertAlmostEqual(window._last_delay_calibration["coarse_delay_turns"], 0.053,
                                    delta=0.003)
-            self.assertTrue(window.measurement_metadata["FPGA_PLL_delay_auto_calibrated"])
+            # This test bypasses resonance/peak preflight. Error calibration
+            # alone must no longer inherit old validation and start recording.
+            self.assertIsNone(window.plotter_worker)
+            metadata=window._capture_measurement_metadata(False)
+            self.assertTrue(metadata["FPGA_PLL_delay_auto_calibrated"])
+            self.assertFalse(metadata["FPGA_PLL_start_validated"])
         finally:
             window.close()
 

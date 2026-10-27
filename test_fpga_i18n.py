@@ -21,7 +21,8 @@ class CatalogTests(unittest.TestCase):
         catalog=DisplayCatalog()
         names=['resonance_gui.py','resonance_fpga_gui.py','fpga_auto_sweep_gui.py',
                'fpga_refinement_gui.py','fpga_initial_resonance.py','fpga_pll_refinement.py',
-               'fpga_auto_sweep.py','fpga_delay_calibration.py','fpga_pll_response.py','fpga_stream_health.py',
+               'fpga_auto_sweep.py','fpga_parameter_sweep.py','fpga_parameter_sweep_gui.py',
+               'fpga_delay_calibration.py','fpga_pll_noise_sweep.py','fpga_pll_noise_gui.py','fpga_pll_response.py','fpga_stream_health.py',
                'resonance_fit.py','pressure_monitor.py','beam_modes.py','live_savgol.py',
                'baseline_analysis.py','experiment_analysis.py','particle_review_core.py']
         missing=[]

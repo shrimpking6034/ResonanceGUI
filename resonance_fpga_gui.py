@@ -8,6 +8,8 @@ from __future__ import annotations
 import sys
 import time
 import csv
+import json
+from datetime import datetime
 from contextlib import contextmanager
 from dataclasses import replace, asdict
 from pathlib import Path
@@ -19,7 +21,8 @@ from PyQt5.QtWidgets import (QApplication, QCheckBox, QDoubleSpinBox,
                              QSpinBox)
 
 from fpga_backend import FPGAController
-from fpga_delay_calibration import positive_error_zero, refine_positive_error_zero
+from fpga_delay_calibration import (positive_error_zero, refine_positive_error_zero,
+                                    fine_zero_diagnostics, DelayCalibrationError)
 from fpga_pll_response import analyze_step_response, save_step_response
 from fpga_registers import (ModeFields, PLLUserParameters, pll_update_rate_hz,
                             user_parameters_to_registers)
@@ -28,8 +31,11 @@ from fpga_transport import NetworkProfile
 import resonance_gui as hf_module
 from resonance_gui import MainWindow
 from fpga_auto_sweep_gui import AutoSweepMixin
+from fpga_parameter_sweep_gui import ParameterSweepMixin
+from fpga_pll_noise_gui import PLLNoiseSweepMixin
 from fpga_refinement_gui import RefinementMixin
 from fpga_stream_health import DeliveryMonitor
+from live_buffers import PendingBatches
 from fpga_i18n import install_language_selector,FileDialog as QFileDialog,source_widget_text,source_combo_text
 
 
@@ -41,22 +47,29 @@ class FPGAPlotterWorker(QThread):
     failed = pyqtSignal(str)
     health_ready = pyqtSignal(object)
 
-    def __init__(self, controller: FPGAController, rate_hz: float = 3051.0):
+    def __init__(self, controller: FPGAController, rate_hz: float = 3051.0, *, coalesced=False):
         super().__init__()
         self.controller = controller
         self.rate_hz = float(rate_hz)
         self._stop = False
         self._sample_index = 0
+        self.coalesced = coalesced
+        self.pending = PendingBatches(max(4096, min(1000000, int(rate_hz*5))))
+
+    def take_pending_batch(self):
+        return self.pending.take()
 
     def stop(self):
         self._stop = True
 
     def run(self):
+        unsent = []
         try:
             self.stream_started.emit(self.rate_hz, self.rate_hz)
             ignore_before = time.monotonic() + 0.5
             last_data = last_report = time.monotonic()
             health = DeliveryMonitor()
+            last_emit = -np.inf
             while not self._stop:
                 if self.controller.dropped_local_batches:
                     raise RuntimeError("FPGA 로컬 수신 큐 누락: 시간축 압축을 방지하기 위해 Plotter 기록을 중단합니다.")
@@ -84,12 +97,28 @@ class FPGAPlotterWorker(QThread):
                 if now-last_report >= 1:
                     self.health_ready.emit(health.summary(self.rate_hz,self.controller.dropped_local_batches))
                     last_report=now
-                if output:
+                if self.coalesced:
+                    unsent.extend(output)
+                    if unsent and (now-last_emit >= .05 or len(unsent) >= 4096):
+                        if self.pending.push(unsent):
+                            self.batch_ready.emit(None)
+                        unsent = []
+                        last_emit = now
+                elif output:
                     self.batch_ready.emit(output)
-                else:
+                if not output:
                     self.msleep(10)
+        except BufferError as exc:
+            unsent = []
+            self.failed.emit(str(exc))
         except Exception as exc:
             self.failed.emit(str(exc))
+        finally:
+            if self.coalesced and unsent:
+                try:
+                    if self.pending.push(unsent): self.batch_ready.emit(None)
+                except BufferError as exc:
+                    self.failed.emit(str(exc))
 
 
 class FPGAErrorScanWorker(QThread):
@@ -156,43 +185,76 @@ class FPGADelayCalibrationWorker(QThread):
 
     completed = pyqtSignal(object)
     failed = pyqtSignal(str)
+    progress = pyqtSignal(str)
 
-    def __init__(self, controller: FPGAController, parameters: PLLUserParameters):
+    def __init__(self, controller: FPGAController, parameters: PLLUserParameters, *, directory=None):
         super().__init__()
         self.controller = controller
         self.parameters = parameters
         self._stop = False
+        self.directory=Path(directory or Path(__file__).parent/'diagnostics')
+        self.diagnostic_path=None
+        self.sample_count=256
+        self._deadline=None
 
     def stop(self):
         self._stop = True
 
+    def _check_calibration(self):
+        if self._stop:
+            raise RuntimeError("PLL delay 보정 중지")
+        if self._deadline is not None and time.monotonic()>=self._deadline:
+            raise TimeoutError("PLL delay 보정 제한 시간 초과")
+        receiver=self.controller.receiver
+        if receiver is not None and receiver.error is not None:
+            raise RuntimeError(f"FPGA UDP receiver: {receiver.error}")
+        if getattr(self.controller,'dropped_local_batches',0):
+            raise RuntimeError("PLL delay 보정 중 UDP 로컬 큐 누락 발생")
+
+    def _settle_delay(self):
+        end=time.monotonic()+.18
+        while time.monotonic()<end:
+            self._check_calibration()
+            self.msleep(10)
+
     def _median_error(self):
         values = []
         deadline = time.monotonic() + 1.5
-        while len(values) < 256 and time.monotonic() < deadline:
-            if self._stop:
-                raise RuntimeError("PLL delay 보정 중지")
-            receiver = self.controller.receiver
-            if receiver is not None and receiver.error is not None:
-                raise RuntimeError(f"FPGA UDP receiver: {receiver.error}")
+        while len(values) < self.sample_count and time.monotonic() < deadline:
+            self._check_calibration()
             for batch in self.controller.drain_stream(30):
                 if batch.channel == self.controller.channel:
-                    values.extend(batch.values.tolist())
-            if len(values) < 256:
+                    if (getattr(batch,'missing_packets',0) or
+                            getattr(batch,'sequence_classification',None) in ('gap','restart')):
+                        raise RuntimeError("PLL delay 보정 중 UDP 데이터 연속성 오류")
+                    values.extend(batch.values[:max(0,self.sample_count-len(values))].tolist())
+            if len(values) < self.sample_count:
                 self.msleep(10)
-        if len(values) < 256:
+        if len(values) < self.sample_count:
             raise TimeoutError("FPGA 원시 error 수신 부족")
-        samples = np.asarray(values[:256], dtype=float)
+        samples = np.asarray(values[:self.sample_count], dtype=float)
+        if not np.all(np.isfinite(samples)):
+            raise RuntimeError("PLL delay 보정 중 유효하지 않은 원시 error")
         return float(np.median(samples)), float(np.median(np.abs(samples - np.median(samples))))
 
     def _measure_delay(self, delay):
+        self._check_calibration()
         self.controller.write_named("delay", round(float(delay) * (2**32 - 1)))
-        self.msleep(180)
+        self._settle_delay()
         self.controller.drain_stream(200)  # prior-delay transient
         return self._median_error()
 
     def run(self):
         result, failure = None, None
+        rows=[]; fine_attempts=[]; coarse={}; verification=None
+        self._deadline=time.monotonic()+75.
+        def measure(stage,attempt,delay):
+            self._check_calibration()
+            error,noise=self._measure_delay(delay%1.)
+            rows.append(dict(stage=stage,attempt=attempt,delay_unwrapped_turns=float(delay),
+                delay_turns=float(delay%1.),error_counts=float(error),noise_mad_counts=float(noise),
+                sample_count=self.sample_count))
+            return error,noise
         try:
             mode = replace(self.parameters.mode, signal_of_interest=1,
                            run_nco_at_fixed_frequency=True)
@@ -204,30 +266,71 @@ class FPGADelayCalibrationWorker(QThread):
             delays = np.arange(16, dtype=float) / 16.0
             errors, noises = [], []
             for delay in delays:
-                if self._stop:
-                    raise RuntimeError("PLL delay 보정 중지")
-                error, noise = self._measure_delay(delay)
+                error, noise = measure('coarse',1,delay)
                 errors.append(error)
                 noises.append(noise)
+            coarse=dict(delays=delays.tolist(),errors=errors,noise_mad_counts=noises)
+            coarse.update(error_span_counts=float(np.ptp(errors)),
+                          span_required_counts=max(1000.,8*float(np.median(noises))))
             coarse_delay, span = positive_error_zero(
                 delays, errors, noise_counts=float(np.median(noises)))
             coarse_step = 1.0 / len(delays)
+            coarse.update(delay_turns=coarse_delay,error_span_counts=span)
             fine_start = np.floor(coarse_delay / coarse_step) * coarse_step
             fine_subdivisions = 16
-            fine_delays = fine_start + np.linspace(
-                0.0, coarse_step, fine_subdivisions + 1)
-            fine_errors, fine_noises = [], []
-            for fine_delay in fine_delays:
-                if self._stop:
-                    raise RuntimeError("PLL delay 보정 중지")
-                error, noise = self._measure_delay(fine_delay % 1.0)
-                fine_errors.append(error)
-                fine_noises.append(noise)
-            delay, fine_span = refine_positive_error_zero(
-                coarse_delay, fine_delays, fine_errors,
-                noise_counts=float(np.median(fine_noises)))
-            residual, noise = self._measure_delay(delay)
-            if abs(residual) > max(0.05 * span, 8.0 * noise):
+            for attempt in range(3):
+                scale=2**attempt
+                self.sample_count=256*scale
+                start=fine_start if attempt==0 else coarse_delay-scale*coarse_step/2
+                fine_delays=start+np.arange(fine_subdivisions*scale+1)*(coarse_step/fine_subdivisions)
+                record=dict(attempt=attempt+1,sample_count=self.sample_count,
+                    delay_low_turns=float(fine_delays[0]),delay_high_turns=float(fine_delays[-1]),
+                    delays=fine_delays.tolist(),errors=[],noise_mad_counts=[])
+                fine_attempts.append(record)
+                self.progress.emit("PLL delay 세밀 보정 · " +
+                    f"{attempt+1}/3; range=[{fine_delays[0]:.6f}, {fine_delays[-1]:.6f}] turn; N={self.sample_count}")
+                for fine_delay in fine_delays:
+                    error,noise=measure('fine',attempt+1,fine_delay)
+                    record['errors'].append(error); record['noise_mad_counts'].append(noise)
+                record['diagnosis']=fine_zero_diagnostics(fine_delays,record['errors'],
+                    noise_counts=float(np.median(record['noise_mad_counts'])))
+                try:
+                    delay,fine_span=refine_positive_error_zero(coarse_delay,fine_delays,record['errors'],
+                        noise_counts=float(np.median(record['noise_mad_counts'])))
+                    step=coarse_step/fine_subdivisions
+                    confirm_x=delay+np.arange(-4,5)*step
+                    confirm=dict(delays=confirm_x.tolist(),errors=[],noise_mad_counts=[],
+                                 acquisition_order_turns=confirm_x[::-1].tolist())
+                    record['confirmation']=confirm
+                    self.sample_count=max(512,self.sample_count)
+                    confirm['sample_count']=self.sample_count
+                    for value in confirm_x[::-1]:
+                        error,noise=measure('confirmation',attempt+1,value)
+                        confirm['errors'].insert(0,error);confirm['noise_mad_counts'].insert(0,noise)
+                    confirm['diagnosis']=fine_zero_diagnostics(confirm_x,confirm['errors'],
+                        noise_counts=float(np.median(confirm['noise_mad_counts'])))
+                    repeated,_=refine_positive_error_zero(delay,confirm_x,confirm['errors'],
+                        noise_counts=float(np.median(confirm['noise_mad_counts'])))
+                    shift=abs((repeated-delay+.5)%1-.5)
+                    confirm.update(zero_turns=repeated,shift_turns=shift,shift_limit_turns=step/2)
+                    if shift>step/2:
+                        raise DelayCalibrationError("PLL delay 영점 반복 측정 위치 불일치",confirm)
+                    delay=repeated
+                    record['accepted']=True
+                    break
+                except DelayCalibrationError as exc:
+                    record.update(accepted=False,error=str(exc),failure_details=exc.details,
+                                  failure_stage='confirmation' if 'confirmation' in record else 'fine')
+                    if attempt==2: raise
+            residual, noise = measure('verification',len(fine_attempts),delay)
+            local_fit=min((c['fit'] for c in confirm['diagnosis']['positive_crossings'] if c['accepted']),
+                          key=lambda f:abs((f['zero_unwrapped_turns']-delay+.5)%1-.5))
+            residual_limit=min(max(.05*span,8*noise),max(1000.,2*noise,
+                4*local_fit['residual_std_counts'],step/2*local_fit['slope_counts_per_turn']))
+            verification=dict(delay_turns=delay,error_counts=residual,noise_mad_counts=noise,
+                              residual_limit_counts=residual_limit,
+                              accepted=bool(abs(residual)<=residual_limit))
+            if abs(residual) > residual_limit:
                 raise RuntimeError(
                     f"PLL delay 영점 검증 실패: 잔차 {residual:,.0f} counts")
             result = {"delay_turns": delay, "error_counts": residual,
@@ -235,18 +338,37 @@ class FPGADelayCalibrationWorker(QThread):
                       "coarse_delay_turns": coarse_delay,
                       "fine_step_turns": coarse_step / fine_subdivisions,
                       "fine_error_span_counts": fine_span,
+                      "fine_attempts":len(fine_attempts),
                       "drive_fraction": self.parameters.drive_amplitude_fraction,
                       "center_hz": self.parameters.frequency_hz}
         except Exception as exc:
             failure = str(exc)
         finally:
+            self._deadline=None
             try:
                 self.controller.stop_output()
             except Exception as exc:
                 failure = f"FPGA 보정 정지 명령 실패: {exc}"
-            self.controller.stop_stream()
+            try:
+                self.controller.stop_stream()
+            except Exception as exc:
+                failure=f"FPGA 보정 stream 정지 실패: {exc}"
+            try:
+                self.directory.mkdir(parents=True,exist_ok=True)
+                stem=self.directory/f"fpga_delay_calibration_{datetime.now():%Y%m%d_%H%M%S_%f}"
+                self.diagnostic_path=str(stem.with_suffix('.json'))
+                payload=dict(schema_version=1,accepted=failure is None,error=failure,result=result,
+                    parameters=asdict(self.parameters),coarse=coarse,fine_attempts=fine_attempts,
+                    verification=verification,measurements=rows,timeout_s=75.)
+                stem.with_suffix('.json').write_text(json.dumps(payload,ensure_ascii=False,indent=2),encoding='utf-8')
+                if rows:
+                    with stem.with_suffix('.csv').open('w',newline='',encoding='utf-8-sig') as f:
+                        writer=csv.DictWriter(f,fieldnames=list(rows[0]));writer.writeheader();writer.writerows(rows)
+                if result is not None: result['path']=self.diagnostic_path
+            except Exception as exc:
+                failure=(failure+"; " if failure else "")+f"PLL delay 보정 기록 저장 실패: {exc}"
         if failure:
-            self.failed.emit(failure)
+            self.failed.emit(failure+("\n"+self.diagnostic_path if self.diagnostic_path else ""))
         else:
             self.completed.emit(result)
 
@@ -346,7 +468,7 @@ class FPGAClosedLoopStepWorker(QThread):
             self.completed.emit(payload)
 
 
-class FPGAMainWindow(RefinementMixin, MainWindow):
+class FPGAMainWindow(PLLNoiseSweepMixin, ParameterSweepMixin, RefinementMixin, MainWindow):
     """Reuse the HF2LI layout, fit, baseline, particle and DAQ workflows."""
 
     def __init__(self):
@@ -363,6 +485,8 @@ class FPGAMainWindow(RefinementMixin, MainWindow):
         self._restart_plotter_after_response = False
         super().__init__()
         self._build_auto_results()
+        self._build_parameter_sweep()
+        self._build_pll_noise_sweep()
         self.sweep_samples_spin.setValue(max(256, self.sweep_samples_spin.value()))
         self.sweep_min_settle_spin.setValue(max(0.05, self.sweep_min_settle_spin.value()))
         self.setWindowTitle("Steel-Tube Resonator Control (FPGA + NI-DAQ)")
@@ -738,12 +862,14 @@ class FPGAMainWindow(RefinementMixin, MainWindow):
             return False
         if self.plotter_worker and self.plotter_worker.isRunning():
             self.stop_plotter()
+        self._reset_pll_verification_display()
         self._ensure_drive_active()
         self._start_pll_after_delay = bool(start_tracking)
         self.fpga_delay_worker = FPGADelayCalibrationWorker(
             self.fpga, self._fpga_parameters())
         self.fpga_delay_worker.completed.connect(self._on_fpga_delay_calibrated)
         self.fpga_delay_worker.failed.connect(self._on_fpga_delay_calibration_failed)
+        self.fpga_delay_worker.progress.connect(self.pll_design_label.setText)
         self.pll_design_label.setText(
             "FPGA PLL delay 보정 중: 현재 Drive에서 원시 error 영점·기울기를 측정합니다…")
         if start_tracking:
@@ -765,6 +891,7 @@ class FPGAMainWindow(RefinementMixin, MainWindow):
             f"f0={result['center_hz']:,.3f} Hz, Drive={result['drive_fraction']:.4f} FS, "
             f"error 잔차={result['error_counts']:,.0f} counts. "
             "양의 기울기 영점을 선택했습니다; LOCK 판정은 아닙니다.")
+        self.pll_design_label.setToolTip(result.get('path',''))
         if start_tracking:
             self._start_fpga_closed_loop()
 
@@ -775,11 +902,14 @@ class FPGAMainWindow(RefinementMixin, MainWindow):
         was_starting = self._start_pll_after_delay
         self._start_pll_after_delay = False
         self.pll_design_label.setText(f"FPGA PLL delay 보정 실패: {message}")
+        self.pll_design_label.setToolTip(message)
+        self.fpga_peak_label.setText("폐루프 진폭 최대점: error 영점 보정 실패로 미검증")
+        self.fpga_peak_label.setToolTip(message)
+        self.pll_locked_label.setWordWrap(True)
+        self.pll_locked_label.setText(f"FPGA PLL delay 보정 실패: {message}")
+        self.pll_locked_label.setToolTip(message)
         if was_starting:
-            self.pll_enable_btn.blockSignals(True)
-            self.pll_enable_btn.setChecked(False)
-            self.pll_enable_btn.blockSignals(False)
-            self.pll_enable_btn.setText("PLL 활성화")
+            self._abort_pll_start(message)
         if "중지" not in message:
             QMessageBox.warning(self, "FPGA PLL delay 보정 실패", message)
 
@@ -981,6 +1111,12 @@ class FPGAMainWindow(RefinementMixin, MainWindow):
             self, "FPGA sweep 저장", "fpga_sweep.csv", "CSV Files (*.csv)")
         if not path:
             return
+        columns = (self.sweep_freqs, self.sweep_R, self.sweep_theta,
+                   self.sweep_X, self.sweep_Y, self.sweep_X_sem,
+                   self.sweep_Y_sem, self.sweep_metadata.get("n_samples", []))
+        if any(len(column) != len(self.sweep_freqs) for column in columns):
+            QMessageBox.critical(self, "저장 오류", "스윕 배열 길이가 일치하지 않습니다. 측정 결과를 다시 확인하세요.")
+            return
         with open(path, "w", newline="", encoding="utf-8-sig") as handle:
             writer = csv.writer(handle)
             writer.writerow(["# Metadata", "Backend", "SMR FPGA channel A"])
@@ -988,10 +1124,10 @@ class FPGAMainWindow(RefinementMixin, MainWindow):
             writer.writerow(["Frequency_Hz", "Amplitude_R_counts", "Phase_deg",
                              "X_counts", "Y_counts", "X_SEM_counts",
                              "Y_SEM_counts", "N_samples"])
-            writer.writerows(zip(self.sweep_freqs, self.sweep_R,
-                                 self.sweep_theta, self.sweep_X, self.sweep_Y,
-                                 self.sweep_X_sem, self.sweep_Y_sem,
-                                 self.sweep_metadata.get("n_samples", [])))
+            writer.writerows(zip(*columns))
+
+        from sweep_diagnostics import save_diagnostics
+        save_diagnostics(path, self.sweep_metadata)
 
     def detect_peaks(self, freqs, R, theta):
         super().detect_peaks(freqs, R, theta)
@@ -1147,7 +1283,7 @@ class FPGAMainWindow(RefinementMixin, MainWindow):
         self.reset_live_particle_detector()
         self.tabs.setCurrentIndex(4 if baseline else 3)
         self.plotter_worker = FPGAPlotterWorker(
-            self.fpga, self._expected_fpga_stream_rate_hz())
+            self.fpga, self._expected_fpga_stream_rate_hz(), coalesced=True)
         worker = self.plotter_worker
         worker.batch_ready.connect(
             lambda batch, source=worker: self._on_current_plotter_batch(source, batch))
@@ -1171,6 +1307,13 @@ class FPGAMainWindow(RefinementMixin, MainWindow):
         self.plotter_worker.start()
 
     def stop_plotter(self):
+        worker = self.plotter_worker
+        if isinstance(worker, FPGAPlotterWorker) and worker.coalesced:
+            worker.stop()
+            worker.wait(1000)
+            remaining = worker.take_pending_batch()
+            if remaining:
+                self.on_plotter_batch(remaining)
         super().stop_plotter()
         self.plotter_worker = None
         self.plotter_rate_spin.setEnabled(False)
@@ -1184,6 +1327,8 @@ class FPGAMainWindow(RefinementMixin, MainWindow):
 
     def _on_current_plotter_batch(self, source, batch):
         if self.plotter_worker is source and source.isRunning():
+            if getattr(source, 'coalesced', False):
+                batch = source.take_pending_batch()
             self.on_plotter_batch(batch)
 
     def _on_fpga_stream_health(self, stats):
@@ -1392,6 +1537,14 @@ class FPGAMainWindow(RefinementMixin, MainWindow):
         self.status_label.setText(source_widget_text(self.status_label) + " [긴급 정지 실행됨]")
 
     def closeEvent(self, event):
+        if self._noise_busy():
+            self.stop_pll_noise_sweep()
+            event.ignore()
+            return
+        if self._parameter_busy():
+            self.stop_parameter_sweep()
+            event.ignore()
+            return
         if not self._stop_peak_refinement():
             event.ignore()
             return

@@ -19,7 +19,7 @@ class RefinementMixin:
         row = layout.rowCount()
         self.fpga_peak_auto_check = QCheckBox("error 영점 보정 후 폐루프 진폭 최대점 확인")
         self.fpga_peak_auto_check.setChecked(True)
-        self.fpga_peak_auto_check.setToolTip("PLL 시작 시 주변 delay 탐색. AGC 일시 해제, 완료 후 원래 상태 복구.")
+        self.fpga_peak_auto_check.setToolTip("PLL 시작 시 AGC 해제 후 진폭 안정화를 확인하고 주변 delay 탐색. 완료 후 AGC 원래 상태 복구.")
         self.fpga_auto_delay_check.setToolTip("PLL 시작 시 초기 공진 스윕 후 반드시 수행합니다. 수동 error 보정은 별도로 실행할 수 있습니다.")
         layout.addWidget(self.fpga_peak_auto_check,row,0,1,2)
         layout.addWidget(QLabel("폐루프 delay 탐색 반폭 (turn):"),row+1,0)
@@ -43,6 +43,20 @@ class RefinementMixin:
         initial=getattr(self,"fpga_initial_worker",None)
         return bool(worker and worker.isRunning()) or bool(initial and initial.isRunning()) or super()._auto_busy()
 
+    def _reset_pll_verification_display(self):
+        self._pll_start_validated=False
+        self._pll_validation_failed=True
+        self._last_peak_refinement=None
+        self._last_delay_calibration=None
+        self._last_step_response=None
+        self._last_step_response_context=None
+        self.fpga_step_response_label.setText("실측 폐루프 BW: 아직 측정하지 않았습니다.")
+        self.fpga_step_response_label.setToolTip("")
+        self.fpga_peak_label.setText("폐루프 진폭 최대점: 이번 검증 대기")
+        self.fpga_peak_label.setToolTip("")
+        self.pll_locked_label.setText("PLL: 이번 검증 대기")
+        self.pll_locked_label.setToolTip("")
+
     def start_pll_preflight(self):
         if self._auto_busy() or not self.fpga:
             return False
@@ -52,6 +66,7 @@ class RefinementMixin:
         if self.pingpong_active or self.baseline_active:
             return False
         if self.plotter_worker and self.plotter_worker.isRunning(): self.stop_plotter()
+        self._reset_pll_verification_display()
         self._pll_start_validated=False
         self._pll_validation_failed=True
         self._initial_parameters=None
@@ -133,7 +148,9 @@ class RefinementMixin:
         self.pll_enable_btn.blockSignals(False)
         self.pll_enable_btn.setText("PLL 활성화")
         self.pll_design_label.setText("PLL 시작 중단: "+message)
-        self.pll_locked_label.setText("공진 검증 실패 · 스윕/피크 선택 확인 필요")
+        self.pll_locked_label.setWordWrap(True)
+        self.pll_locked_label.setText("PLL 시작 검증 실패 · " + str(message))
+        self.pll_locked_label.setToolTip(str(message))
         self.plotter_start_btn.setEnabled(False)
 
     def start_fpga_peak_refinement(self):
@@ -189,6 +206,12 @@ class RefinementMixin:
             self.fpga_peak_label.setText(f"진폭 최대 구간 확인: delay={value['delay_turns']:.6f} turn · "
                                          f"f={value['peak']['frequency_hz']:.3f} Hz · AGC 원래 상태 복구")
             self.fpga_peak_label.setToolTip(value["path"])
+            resolution=value.get("split_resolution",{}).get("status")
+            if resolution=="mergeable":
+                self.fpga_peak_label.setText(self.fpga_peak_label.text()+" · 반복 측정 후 최대 후보 통합")
+                self.fpga_peak_label.setToolTip(value["path"]+"\n"+value.get("split_summary",""))
+            elif resolution=="unique_after_repeat":
+                self.fpga_peak_label.setText(self.fpga_peak_label.text()+" · 반복 측정에서 단일 최대 구간 확인")
             self._last_step_response=None
             self._last_step_response_context=None
         else:

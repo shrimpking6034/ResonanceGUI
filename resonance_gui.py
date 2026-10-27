@@ -43,7 +43,7 @@ worker below therefore opens its own independent connection to the HF2
 Data Server rather than sharing the GUI-thread connection.
 """
 import csv
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 import json
 import sys
 import os
@@ -80,6 +80,7 @@ from experiment_analysis import compare_baselines, write_comparison, integration
 from particle_review_core import Settings as ParticleSettings
 from particle_review_core import calibrate_detector, detect_calibrated
 from live_savgol import filter_frequency_ms
+from live_buffers import RollingBuffer
 from session_storage import PlotterSpool, atomic_json, atomic_sweep
 from allan_export import save_allan_export
 from pressure_monitor import PressureMonitor, pressure_kpa
@@ -118,6 +119,15 @@ STATE_DIR = (Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Loca
              if getattr(sys, "frozen", False) else Path(__file__).resolve().parent / ".resonance_state")
 LIVE_LOG_MAX_ROWS = 100000
 LIVE_LOG_WINDOW_S = 120.0
+LIVE_DISPLAY_FIELDS = ('plot_t', 'plot_R', 'plot_theta', 'plot_f', 'plot_x', 'plot_y')
+LIVE_ANALYSIS_FIELDS = ('analysis_t', 'analysis_f')
+LIVE_LOG_FIELDS = (
+    'log_t', 'log_R', 'log_theta', 'log_f', 'log_x', 'log_y',
+    'log_pll_target_phase', 'log_pll_phase_error', 'log_pll_frequency_command',
+    'log_pll_correction', 'log_pll_locked', 'log_pressure_a', 'log_pressure_b',
+    'log_flow_direction', 'log_switch_state', 'log_switch_event',
+    'log_measured_pressure_a', 'log_measured_pressure_b', 'log_temperature_c',
+    'log_demod_read_latency_s', 'log_pll_read_latency_s', 'log_pll_status_age_s')
 APP_VERSION = "2026.09.10.1"
 OUTPUT_RANGE_OPTIONS = [("10 mV", 0.01), ("100 mV", 0.1), ("1 V", 1.0), ("10 V", 10.0)]
 
@@ -869,6 +879,7 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
         self._last_live_analysis_t = -np.inf
         self.live_particle_thresholds = None
         self.live_particle_events = []
+        self._live_event_times = []
         self.live_particle_last_analyzed_s = 0.0
         self.live_particle_generation = 0
         self.theory_modes = []
@@ -2691,6 +2702,10 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
         theta = result["theta"]
         mask = np.isfinite(freqs) & np.isfinite(R) & (R > 0)
         for key in result:
+            # Raw diagnostic captures have their own offsets/sample axis,
+            # not one entry per frequency. Keep original acquisition indices.
+            if key.startswith("raw_diag_"):
+                continue
             result[key] = result[key][mask]
         freqs, R, theta = result["freqs"], result["R"], result["theta"]
         if len(freqs) == 0:
@@ -3353,6 +3368,16 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
         self.log_demod_read_latency_s, self.log_pll_read_latency_s, self.log_pll_status_age_s = [], [], []
         self.received_sample_count = 0
         self.ui_refresh_durations_s = []
+        self._ensure_live_buffers()
+        self._plotter_batch_context = None
+        self._last_histogram_ui_t = -np.inf
+
+    def _ensure_live_buffers(self):
+        # Also accepts ordinary lists assigned by imported sessions/tests.
+        for name in LIVE_DISPLAY_FIELDS+LIVE_ANALYSIS_FIELDS+LIVE_LOG_FIELDS:
+            values = getattr(self, name, ())
+            if not isinstance(values, RollingBuffer):
+                setattr(self, name, RollingBuffer(values))
 
     def reset_live_particle_detector(self, *_args):
         """Clear live results and start a fresh particle-free calibration."""
@@ -3361,6 +3386,7 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
         self.live_particle_generation += 1
         self.live_particle_thresholds = None
         self.live_particle_events = []
+        self._live_event_times = []
         self.live_particle_last_analyzed_s = 0.0
         self._last_live_analysis_t = -np.inf
         self.live_event_list.clear()
@@ -3485,10 +3511,12 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
         new_events = []
         for event in payload.get("events", []):
             separation = .30 if event['family'] == 'short' else .80
+            times = self._live_event_time_index()
+            left, right = bisect_left(times, event['time_s']-separation), bisect_right(times, event['time_s']+separation)
             duplicate = any(
                 saved['family'] == event['family'] and
                 abs(saved['time_s'] - event['time_s']) < separation
-                for saved in self.live_particle_events
+                for saved in self.live_particle_events[left:right]
             )
             if duplicate:
                 continue
@@ -3501,20 +3529,24 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
                          savgol_window_samples=payload.get("savgol_window_samples", 0),
                          savgol_effective_window_ms=payload.get("savgol_effective_window_ms", 0),
                          detected_at_local=datetime.now().astimezone().isoformat(timespec='milliseconds'))
-            self.live_particle_events.append(event)
+            position = bisect_right(times, event['time_s'])
+            times.insert(position, event['time_s'])
+            self.live_particle_events.insert(position, event)
             new_events.append(event)
-        self.live_particle_events.sort(key=lambda event: event['time_s'])
         if new_events:
             if self.live_event_list.count() == 1 and "여기에" in source_widget_text(self.live_event_list.item(0)):
                 self.live_event_list.clear()
             for event in new_events:
-                number = self.live_particle_events.index(event) + 1
+                number = bisect_left(self._live_event_times, event['time_s']) + 1
                 family = "SHORT" if event['family'] == 'short' else "WIDE"
                 self.live_event_list.addItem(
                     f"● #{number:02d}  {event['time_s']:8.3f} s   "
                     f"깊이 {event['depth_hz']:.4g} Hz   구간 {1000*event.get('duration_s',0):.0f} ms   {family}   "
                     f"S/N {event['reference_ratio']:.1f}×"
                 )
+            # Keep the complete archive for CSV/camera, but bound the widget.
+            while self.live_event_list.count() > 1000:
+                self.live_event_list.takeItem(0)
             self.live_event_list.scrollToBottom()
             latest = max(new_events, key=lambda event: event['time_s'])
             self.live_latest_value.setText(f"{latest['depth_hz']:.4g} Hz")
@@ -3534,12 +3566,18 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
         self.live_detector_status.setText(f"실시간 검출 일시 중단: {message}")
         self.live_detector_status.setStyleSheet("font-weight: 700; color: #b42318;")
 
+    def _live_event_time_index(self):
+        times = getattr(self, '_live_event_times', None)
+        if times is None or len(times) != len(self.live_particle_events):
+            times = self._live_event_times = [e['time_s'] for e in self.live_particle_events]
+        return times
+
     def _update_live_particle_markers(self):
         if not self.live_particle_events:
             self.live_particle_markers.setData([], [])
             return
         cutoff = self.plot_t[0] if self.plot_t else -np.inf
-        shown = [event for event in self.live_particle_events if event['time_s'] >= cutoff]
+        shown = self.live_particle_events[bisect_left(self._live_event_time_index(), cutoff):]
         self.live_particle_markers.setData(
             [event['time_s'] for event in shown],
             [event['frequency_hz'] for event in shown],
@@ -3720,19 +3758,30 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
         """Record every streamed sample, but redraw the GUI only at 20 Hz."""
         if not batch or self.plotter_paused:
             return
+        self._ensure_live_buffers()
         self.received_sample_count += len(batch)
         locked = self._latest_pll_locked
         phase_error = self._latest_pll_error_deg
         correction = self._latest_pll_correction_hz
         pll_latency = self._latest_pll_read_latency_s
         rows = [] if self.plotter_spool is not None else None
-        for t, r, theta, f, x, y, poll_latency in batch:
-            row = self._record_plotter_sample(
-                t, r, theta, f, x, y, locked, phase_error, correction,
-                poll_latency, pll_latency,
-            )
-            if rows is not None:
-                rows.append(row)
+        rate = self.plotter_actual_rate_hz
+        self._plotter_batch_context = dict(
+            display_stride=max(1, int(np.ceil(rate*self.plotter_window_spin.value()/LIVE_LOG_MAX_ROWS))) if np.isfinite(rate) else 1,
+            analysis_stride=max(1, int(np.ceil(rate/4000))) if np.isfinite(rate) else 1,
+            log_stride=max(1, int(np.ceil(rate*LIVE_LOG_WINDOW_S/LIVE_LOG_MAX_ROWS))) if np.isfinite(rate) else 1,
+            target_phase=self.pll_setpoint_spin.value(),
+            pressure=None if self.pingpong_active else self._pressure_log_state())
+        try:
+            for t, r, theta, f, x, y, poll_latency in batch:
+                row = self._record_plotter_sample(
+                    t, r, theta, f, x, y, locked, phase_error, correction,
+                    poll_latency, pll_latency,
+                )
+                if rows is not None:
+                    rows.append(row)
+        finally:
+            self._plotter_batch_context = None
         if self.plotter_spool is not None:
             try:
                 self.plotter_spool.append(rows)
@@ -3758,11 +3807,13 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
         self._camera_observe_sample(t)
         if self.pingpong_active and not self.baseline_active:
             self._pingpong_step(t, f)
-        pressure_a, pressure_b, flow_direction, switch_state = self._pressure_log_state()
+        context = getattr(self, '_plotter_batch_context', None)
+        pressure_a, pressure_b, flow_direction, switch_state = (
+            context['pressure'] if context and context['pressure'] is not None else self._pressure_log_state())
         switch_event = int(self._switch_event_pending)
         self._switch_event_pending = False
 
-        display_stride = max(1, int(np.ceil(self.plotter_actual_rate_hz *
+        display_stride = context['display_stride'] if context else max(1, int(np.ceil(self.plotter_actual_rate_hz *
                                             self.plotter_window_spin.value() / LIVE_LOG_MAX_ROWS))) if np.isfinite(self.plotter_actual_rate_hz) else 1
         if self._display_sample_index % display_stride == 0:
             self.plot_t.append(t)
@@ -3773,7 +3824,7 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
             self.plot_y.append(y)
         self._display_sample_index += 1
 
-        analysis_stride = max(1, int(np.ceil(self.plotter_actual_rate_hz / 4000))) if np.isfinite(self.plotter_actual_rate_hz) else 1
+        analysis_stride = context['analysis_stride'] if context else (max(1, int(np.ceil(self.plotter_actual_rate_hz / 4000))) if np.isfinite(self.plotter_actual_rate_hz) else 1)
         if self._analysis_sample_index % analysis_stride == 0:
             self.analysis_t.append(t)
             self.analysis_f.append(f)
@@ -3783,8 +3834,9 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
             time.monotonic() - self._latest_pll_status_monotonic
             if np.isfinite(self._latest_pll_status_monotonic) else np.nan
         )
-        log_stride = max(1, int(np.ceil(self.plotter_actual_rate_hz *
+        log_stride = context['log_stride'] if context else (max(1, int(np.ceil(self.plotter_actual_rate_hz *
                                         LIVE_LOG_WINDOW_S / LIVE_LOG_MAX_ROWS))) if np.isfinite(self.plotter_actual_rate_hz) else 1
+                                        )
         if self._log_sample_index % log_stride == 0:
             self.log_t.append(t)
             self.log_R.append(r)
@@ -3792,7 +3844,7 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
             self.log_f.append(f)
             self.log_x.append(x)
             self.log_y.append(y)
-            self.log_pll_target_phase.append(self.pll_setpoint_spin.value())
+            self.log_pll_target_phase.append(context['target_phase'] if context else self.pll_setpoint_spin.value())
             self.log_pll_phase_error.append(phase_error)
             self.log_pll_frequency_command.append(f)
             self.log_pll_correction.append(correction)
@@ -3822,25 +3874,19 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
         dp = float(pa) - float(pb) if pa is not None and pb is not None else ""
         return [
             self.measurement_metadata.get("SessionID", ""), t, f, r, theta, x, y,
-            self.pll_setpoint_spin.value(), phase_error, f, correction, int(locked),
+            context['target_phase'] if context else self.pll_setpoint_spin.value(), phase_error, f, correction, int(locked),
             pll_status_age, pressure_a, pressure_b, flow_direction,
             switch_state, switch_event, pa, pb, dp, self.temperature_c,
             demod_latency, pll_latency,
         ]
 
     def _trim_live_logs(self, latest_t):
+        self._ensure_live_buffers()
         # Keep enough recent raw samples for live calibration and diagnostics.
         expired = max(bisect_left(self.log_t, latest_t - LIVE_LOG_WINDOW_S),
                       len(self.log_t) - LIVE_LOG_MAX_ROWS)
         if expired > 0:
-            for name in (
-                "log_t", "log_R", "log_theta", "log_f", "log_x", "log_y",
-                "log_pll_target_phase", "log_pll_phase_error", "log_pll_frequency_command",
-                "log_pll_correction", "log_pll_locked", "log_pressure_a", "log_pressure_b",
-                "log_flow_direction", "log_switch_state", "log_switch_event",
-                "log_measured_pressure_a", "log_measured_pressure_b", "log_temperature_c",
-                "log_demod_read_latency_s", "log_pll_read_latency_s", "log_pll_status_age_s",
-            ):
+            for name in LIVE_LOG_FIELDS:
                 del getattr(self, name)[:expired]
         analysis_expired = max(bisect_left(self.analysis_t, latest_t - 25.0),
                                len(self.analysis_t) - 100000)
@@ -3886,6 +3932,7 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
             self.live_residual_curve.setData([], [])
 
     def _refresh_plotter_ui(self, t):
+        self._ensure_live_buffers()
         refresh_started = time.perf_counter()
         window = self.plotter_window_spin.value()
         cutoff = t - window
@@ -3924,7 +3971,11 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
             "Y (V)": self.plot_y,
         }
         source = channel_map[source_combo_text(self.hist_channel_combo)]
-        if len(source) >= 5:
+        hist_key = source_combo_text(self.hist_channel_combo)
+        if len(source) >= 5 and (t-getattr(self, '_last_histogram_ui_t', -np.inf) >= .25
+                                or hist_key != getattr(self, '_last_histogram_channel', None)):
+            self._last_histogram_ui_t = t
+            self._last_histogram_channel = hist_key
             arr = np.asarray(source)
             std = float(np.std(arr))
             mean = float(np.mean(arr))

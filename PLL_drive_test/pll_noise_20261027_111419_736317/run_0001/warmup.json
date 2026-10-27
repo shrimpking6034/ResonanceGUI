@@ -1,0 +1,17 @@
+{
+  "accepted": true,
+  "batches": 2929,
+  "outside_batches": 0,
+  "required_healthy_s": 1.0,
+  "configured_wait_s": 30.0,
+  "capture_low_hz": 47769.10138268024,
+  "capture_high_hz": 48729.10138268024,
+  "last_min_hz": 48250.13456866145,
+  "last_max_hz": 48250.192776322365,
+  "center_hz": 48250.090912915766,
+  "jitter_hz": 0.07335387635976076,
+  "offset_limit_hz": 129.2787249853727,
+  "jitter_limit_hz": 32.31968124634317,
+  "elapsed_s": 30.01600000000326,
+  "healthy_s": 29.96899999998277
+}

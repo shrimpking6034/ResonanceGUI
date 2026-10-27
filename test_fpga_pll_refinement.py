@@ -1,4 +1,5 @@
 import tempfile
+import json
 import os
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 import time
@@ -11,7 +12,7 @@ from types import SimpleNamespace
 import numpy as np
 from PyQt5.QtWidgets import QApplication
 from fpga_registers import PLLUserParameters, ModeFields
-from fpga_pll_refinement import ClosedLoopDelayWorker, select_amplitude_peak
+from fpga_pll_refinement import ClosedLoopDelayWorker, select_amplitude_peak, magnitude_repeatability
 from fpga_stream_health import DeliveryMonitor
 
 
@@ -40,7 +41,11 @@ class FastWorker(ClosedLoopDelayWorker):
     flat=False
     fail_after=None
     count=0
-    def _wait(self,seconds): self._check()
+    clock=0.
+    def _now(self): return self.clock
+    def _wait(self,seconds):
+        self._check()
+        self.clock += seconds
     def _samples(self,count=512):
         self.count+=1
         if self.fail_after is not None and self.count>=self.fail_after:
@@ -90,6 +95,203 @@ class RefinementTests(unittest.TestCase):
         rows=[dict(offset_turns=x,amplitude_counts=1000+i*100,amplitude_uncertainty_counts=1)
               for i,x in enumerate(np.linspace(-.01,.01,5))]
         with self.assertRaises(ValueError): select_amplitude_peak(rows,.25,.01)
+
+    def test_initial_agc_transient_is_waited_out_before_scan(self):
+        class Transient(FastWorker):
+            def _samples(self,count=512):
+                a,u=super()._samples(count)
+                if self.controller.signal != "frequency":
+                    a *= 1 + .04*max(0., 1-self.clock/8.)
+                return a,u
+        with tempfile.TemporaryDirectory() as folder:
+            worker=Transient(FakeController(),directory=folder)
+            results=[]; failures=[]
+            worker.completed.connect(results.append); worker.failed.connect(failures.append)
+            worker.run()
+            self.assertEqual(failures,[])
+            log=json.loads(Path(results[0]["path"]).read_text(encoding="utf-8"))
+            ready=log["stabilizations"][0]
+            self.assertTrue(ready["accepted"])
+            self.assertGreaterEqual(ready["elapsed_s"],8.)
+            self.assertLessEqual(abs(log["attempts"][0]["drift"]["change_fraction"]),.01)
+
+    def test_persistent_drift_times_out_without_search_and_restores(self):
+        class Drifting(FastWorker):
+            def _samples(self,count=512):
+                a,u=super()._samples(count)
+                return (a*(1+.005*self.clock),u) if self.controller.signal != "frequency" else (a,u)
+        with tempfile.TemporaryDirectory() as folder:
+            c=FakeController(); worker=Drifting(c,directory=folder)
+            failures=[]; worker.failed.connect(failures.append)
+            worker.run()
+            self.assertIn("시간 초과",failures[0])
+            self.assertIn("projected drift=",failures[0])
+            log=json.loads(next(Path(folder).glob("*.json")).read_text(encoding="utf-8"))
+            self.assertFalse(log["stabilizations"][0]["accepted"])
+            self.assertEqual(log["attempts"],[])
+            self.assertAlmostEqual(c.delay,.25)
+            self.assertTrue(c.last_parameters.mode.enable_agc)
+
+    def test_scan_drift_remains_rejected_with_measured_details(self):
+        class ScanDrift(FastWorker):
+            scanning=False
+            def _stabilize(self,p,report):
+                super()._stabilize(p,report)
+                self.scan_start=self.clock
+                self.scanning=True
+            def _samples(self,count=512):
+                a,u=super()._samples(count)
+                if self.scanning and self.controller.signal != "frequency":
+                    a *= 1-.003*(self.clock-self.scan_start)
+                return a,u
+        with tempfile.TemporaryDirectory() as folder:
+            worker=ScanDrift(FakeController(),directory=folder)
+            failures=[]; worker.failed.connect(failures.append)
+            worker.run()
+            self.assertIn("drift=",failures[0])
+            self.assertIn("limit=1.00%",failures[0])
+            log=json.loads(next(Path(folder).glob("*.json")).read_text(encoding="utf-8"))
+            self.assertTrue(log["stabilizations"][0]["accepted"])
+            self.assertGreater(abs(log["attempts"][0]["drift"]["change_fraction"]),.01)
+
+    def test_slow_trend_is_rejected_even_with_small_window_range(self):
+        class SlowDrift(FastWorker):
+            def _samples(self,count=512):
+                a,u=super()._samples(count)
+                return (a*(1+.0007*self.clock),u) if self.controller.signal != "frequency" else (a,u)
+        with tempfile.TemporaryDirectory() as folder:
+            worker=SlowDrift(FakeController(),directory=folder)
+            failures=[]; worker.failed.connect(failures.append)
+            worker.run()
+            self.assertTrue(failures)
+            log=json.loads(next(Path(folder).glob("*.json")).read_text(encoding="utf-8"))
+            ready=log["stabilizations"][0]
+            self.assertLess(ready["range_fraction"],.003)
+            self.assertGreater(ready["projected_drift_fraction"],.01)
+
+    def test_stable_but_unresolved_noise_is_not_reported_as_drift(self):
+        class Noisy(FastWorker):
+            def _samples(self,count=512):
+                a,u=super()._samples(count)
+                return a,1e6 if self.controller.signal != "frequency" else u
+        with tempfile.TemporaryDirectory() as folder:
+            worker=Noisy(FakeController(),directory=folder)
+            failures=[]; worker.failed.connect(failures.append)
+            worker.run()
+            self.assertIn("잡음/양자화",failures[0])
+            self.assertNotIn("시간 초과",failures[0])
+            log=json.loads(next(Path(folder).glob("*.json")).read_text(encoding="utf-8"))
+            self.assertEqual(len(log["attempts"]),3)
+            self.assertTrue(all(s["accepted"] for s in log["stabilizations"]))
+            self.assertEqual([r["amplitude_window_requested_s"] for r in log["attempts"]],[.05,.1,.2])
+            self.assertTrue(all(r["half_width_turns"]==1/128 for r in log["attempts"]))
+
+    def test_logged_stable_amplitudes_pass_despite_old_uncertainty_gate(self):
+        # Last eight readings from the user's 2026-10-26 16:00:29 timeout.
+        amplitudes=[915371,915370,914911,916806,915870,914687,916327.5,915374]
+        uncertainties=[737.73,1480.57,814.21,1301.47,304.95,354.73,1707.61,809.28]
+        class Replay(FastWorker):
+            index=0
+            def _point(self,p,offset): pass
+            def _samples(self,count=512):
+                i=min(self.index,len(amplitudes)-1); self.index+=1
+                return amplitudes[i],uncertainties[i]
+        worker=Replay(FakeController()); report={}
+        worker._stabilize(worker.controller.last_parameters,report)
+        self.assertTrue(report["accepted"])
+        self.assertGreater(report["six_repeatability_fraction"],.003)
+        self.assertLessEqual(report["range_fraction"],.003)
+
+    def test_longer_acquisition_can_resolve_peak_without_widening(self):
+        class Improves(FastWorker):
+            def _samples(self,count=512):
+                a,u=super()._samples(count)
+                return a,(1e6 if self._amplitude_window_s==.05 else 1.) if self.controller.signal != "frequency" else u
+        with tempfile.TemporaryDirectory() as folder:
+            worker=Improves(FakeController(),directory=folder); results=[]; errors=[]
+            worker.completed.connect(results.append); worker.failed.connect(errors.append)
+            worker.run()
+            self.assertEqual(errors,[])
+            log=json.loads(Path(results[0]["path"]).read_text(encoding="utf-8"))
+            self.assertEqual(len(log["attempts"]),2)
+            self.assertAlmostEqual(results[0]["search_half_width_turns"],1/128)
+
+    def test_magnitude_repeatability_does_not_assume_raw_sample_independence(self):
+        centers=np.array([1000.,1010.,990.,1000.])
+        a,u,_=magnitude_repeatability(np.repeat(centers,512),512)
+        b,v,_=magnitude_repeatability(np.repeat(centers,2048),2048)
+        self.assertEqual(a,b)
+        self.assertEqual(u,v)
+        self.assertGreaterEqual(u,10.)
+
+    def test_actual_sampler_is_independent_of_udp_packet_framing(self):
+        values=np.repeat([1000.,1010.,990.,1000.],512)
+        results=[]
+        for packet_size in [64,512,3000]:
+            c=FakeController()
+            padded=np.concatenate([values,np.full(1000,1e9)])
+            batches=[SimpleNamespace(channel=0,values=padded[i:i+packet_size],
+                missing_packets=0,sequence_classification="normal") for i in range(0,len(padded),packet_size)]
+            c.drain_stream=lambda *args: batches
+            worker=ClosedLoopDelayWorker(c); worker._selected_signal=2
+            results.append(worker._samples())
+            self.assertEqual(worker._last_amplitude_measurement["raw_sample_count"],2048)
+        self.assertEqual(results,[results[0]]*3)
+
+    def test_high_noise_cannot_relax_one_percent_scan_drift_limit(self):
+        class Drift(FastWorker):
+            def _point(self,p,offset):
+                self.count+=1
+                return dict(amplitude_counts=1e6 if self.count<=self.points+1 else 1.02e6,
+                            amplitude_uncertainty_counts=1e5)
+        worker=Drift(FakeController())
+        record=dict(rows=[],range_attempt=1)
+        with self.assertRaisesRegex(RuntimeError,"limit=1.00%"):
+            worker._scan(worker.controller.last_parameters,1/128,record)
+
+    def test_retries_increase_acquisition_even_at_low_stream_rate(self):
+        c=FakeController()
+        c.drain_stream=lambda *args: [SimpleNamespace(channel=0,values=np.ones(10000)*1000,
+            missing_packets=0,sequence_classification="normal")]
+        worker=ClosedLoopDelayWorker(c); worker._selected_signal=2
+        counts=[]
+        for duration in [.05,.1,.2]:
+            worker._amplitude_window_s=duration
+            worker._samples()
+            counts.append(worker._last_amplitude_measurement["raw_sample_count"])
+        self.assertEqual(counts,[2048,4096,8192])
+
+    def test_global_search_deadline_remains_cancellable_and_restores(self):
+        class Slow(FastWorker):
+            def _stabilize(self,p,report):
+                super()._stabilize(p,report)
+                self.clock+=181
+        with tempfile.TemporaryDirectory() as folder:
+            c=FakeController(); worker=Slow(c,directory=folder); errors=[]
+            worker.failed.connect(errors.append); worker.run()
+            self.assertIn("제한 시간 초과",errors[0])
+            self.assertAlmostEqual(c.delay,.25)
+            self.assertTrue(c.last_parameters.mode.enable_agc)
+
+    def test_verification_cannot_hide_large_change_behind_noise(self):
+        class Changes(FastWorker):
+            verifying=False
+            direction=1
+            def _scan(self,p,width,record):
+                super()._scan(p,width,record)
+                self.verifying=True
+            def _point(self,p,offset):
+                row=super()._point(p,offset)
+                if self.verifying:
+                    row["amplitude_counts"]*=1+self.direction*.02
+                    row["amplitude_uncertainty_counts"]=1e5
+                return row
+        for direction in [-1,1]:
+            with tempfile.TemporaryDirectory() as folder:
+                c=FakeController(); worker=Changes(c,directory=folder); worker.direction=direction
+                errors=[]; worker.failed.connect(errors.append); worker.run()
+                self.assertIn("재측정 불일치",errors[0])
+                self.assertAlmostEqual(c.delay,.25)
 
     def test_quantized_interior_plateau_keeps_original_delay(self):
         # Regression: measured 2026-10-15 scan; 318/319-count magnitude steps.

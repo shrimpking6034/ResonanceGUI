@@ -1,0 +1,34 @@
+{
+  "fit": {
+    "f0_hz": 4854.513750153947,
+    "q": 56.562700884758215,
+    "linewidth_hz": 85.82535264793337,
+    "phase_deg": -99.90092014414913,
+    "phase_slope_deg_per_hz": -1.1216124816359878,
+    "f0_std_hz": 0.22195642222255685,
+    "q_std": 0.27186247280352094,
+    "reduced_chi2": 6.89931533242454,
+    "success": true,
+    "message": "`ftol` termination condition is satisfied.",
+    "parameters": [
+      4854.513750153947,
+      4.0353497730075745,
+      291711.6740183105,
+      -171904.43760641175,
+      6126402.070799839,
+      -4278168.249325296,
+      1195.089933750122,
+      3101.329182669405
+    ],
+    "resonance_sign": 1
+  },
+  "quality": {
+    "accepted": true,
+    "linewidth_bins": 85.72490297454438,
+    "normalized_rmse": 0.04175476473414511,
+    "complex_r_squared": 0.9982565396219962,
+    "reasons": []
+  },
+  "accepted": true,
+  "notes": []
+}

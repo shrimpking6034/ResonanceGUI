@@ -1,0 +1,13 @@
+{
+  "id": 12,
+  "drive": 0.5,
+  "repeat": 2,
+  "status": "failed",
+  "folder": "run_0012",
+  "stage": "amplitude_peak",
+  "error": "잡음/양자화 때문에 진폭 최대점을 구별할 수 없습니다. contrast=21.8 counts; required>925.1 counts",
+  "started_at_utc": "2026-10-26T12:47:20.312703+00:00",
+  "f0_hz": 48172.04317077994,
+  "q": 89.91844058613108,
+  "finished_at_utc": "2026-10-26T12:49:59.012907+00:00"
+}

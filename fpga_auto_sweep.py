@@ -293,6 +293,9 @@ class AutoModeSweepWorker(QThread):
                     writer.writerow(["Frequency_Hz", f"Amplitude_R_{unit}", "Phase_deg", f"X_{unit}", f"Y_{unit}",
                                      f"X_SEM_{unit}", f"Y_SEM_{unit}", f"XY_cov_{unit}2", "N_samples", "Requested_frequency_Hz"])
                     writer.writerows(zip(*(data[k] for k in keys)))
+            if data:
+                from sweep_diagnostics import save_diagnostics
+                save_diagnostics(self.directory / (stem + '.csv'), data)
             record["stages"].append(dict(**meta, file=stem))
             self._save_summary("running")
             self.stage_done.emit(dict(**meta, file=stem, data=data))
@@ -300,6 +303,19 @@ class AutoModeSweepWorker(QThread):
 
     def _mode(self, record, plan):
         s = self.settings
+        manual = getattr(self, "manual_selection", None)
+        if manual is not None:
+            center, half = manual
+            if not (math.isfinite(center) and math.isfinite(half) and half > 0
+                    and plan["allowed_low"] < center < plan["allowed_high"]):
+                raise ValueError("수동 선택 주파수/반폭이 허용 범위를 벗어났습니다.")
+            record["manual_peak_hz"] = center
+            record["notes"].append(f"사용자 선택 {center:.3f} Hz · 반폭 {half:.3f} Hz")
+            best = dict(frequency_hz=center, linewidth_hz=None)
+            low = max(plan["allowed_low"], center-half)
+            high = min(plan["allowed_high"], center+half)
+            return self._fine(record, plan, best, low, high,
+                              plan["allowed_low"], plan["allowed_high"])
         data = self._measure(record, "coarse", plan["low"], plan["high"], s.coarse_step_hz)
         if self.stop_requested:
             return
@@ -345,6 +361,10 @@ class AutoModeSweepWorker(QThread):
             record["notes"].append("선폭 추정 불가: 예비 반폭 사용")
         if clipped:
             record["notes"].append("인접 피크/모드 경계로 범위 제한")
+        self._fine(record, plan, best, low, high, limit_low, limit_high)
+
+    def _fine(self, record, plan, best, low, high, limit_low, limit_high):
+        s = self.settings
         fine = self._measure(record, "fine", low, high, s.fine_step_hz, True)
         if self.stop_requested:
             return
@@ -365,15 +385,23 @@ class AutoModeSweepWorker(QThread):
         if selected is None:
             record["status"] = "fine_not_found"
             return
-        if selected["edge"] or selected["bounds"] is None:
-            record["notes"].append("Fine에서도 양쪽 공진 폭 미확보")
         record["peak_hz"] = selected["frequency_hz"]
         try:
             fit = fit_complex_resonance(fine["freqs"], fine["X"], fine["Y"], fine["X_sem"], fine["Y_sem"],
                                         f0_guess=selected["frequency_hz"], f0_bounds=(low, high),
                                         cancel_check=lambda: self.stop_requested, max_nfev=500)
             quality = assess_fit_quality(fine["freqs"], fine["X"], fine["Y"], fit)
-            accepted = bool(fit.success and quality.accepted and not selected["edge"] and selected["bounds"] is not None)
+            # A complex background/nearby peak can hide an absolute -3 dB
+            # crossing even with a well measured resonance. Require coverage
+            # of the fitted resonance itself as well as the I/Q quality checks.
+            covered = (math.isfinite(fit.linewidth_hz) and fit.linewidth_hz > 0
+                       and fine["freqs"][0] <= fit.f0_hz-fit.linewidth_hz/2
+                       and fine["freqs"][-1] >= fit.f0_hz+fit.linewidth_hz/2)
+            accepted = bool(fit.success and quality.accepted and not selected["edge"] and covered)
+            if not covered:
+                record["notes"].append("피팅 중심 ± 선폭/2가 Fine 측정 범위를 벗어남: 수동 반폭 확대 필요")
+            elif selected["bounds"] is None:
+                record["notes"].append("진폭 −3 dB 교차 미검출 · 복소 피팅 품질 및 피팅 선폭 범위로 판정")
             record.update(f0_hz=fit.f0_hz, q=fit.q, phase_deg=fit.phase_deg,
                           deviation_percent=100*(fit.f0_hz/plan["theory_hz"]-1), fit_accepted=accepted,
                           status="complete" if accepted else "fit_review")

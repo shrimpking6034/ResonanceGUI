@@ -7,9 +7,11 @@ touching editable values, item data, selected indexes, workers or device APIs.
 import re
 from pathlib import Path
 import json
+from weakref import WeakSet, WeakKeyDictionary, ref
 from functools import lru_cache
 
 from PyQt5.QtCore import QObject, QTimer, QEvent, QSignalBlocker, Qt
+from PyQt5 import sip
 from PyQt5.QtWidgets import (QApplication,QWidget,QLabel,QAbstractButton,QGroupBox,
     QComboBox,QTabWidget,QListWidget,QTableWidget,QMessageBox,QProgressBar,QLineEdit,
     QFileDialog as QtFileDialog)
@@ -93,9 +95,14 @@ class FPGALanguageManager(QObject):
         self.updating=False
         self.pending=False
         self.active=True
+        self._dynamic_widgets=WeakSet()
+        self._plot_labels=WeakSet()
+        self._legends=WeakSet()
+        self._watched_views=WeakSet()
+        self._list_counts=WeakKeyDictionary()
         self.timer=QTimer(self)
         self.timer.setInterval(150)
-        self.timer.timeout.connect(self.refresh)
+        self.timer.timeout.connect(self._poll)
         QApplication.instance().installEventFilter(self)
         self.timer.start()
 
@@ -123,6 +130,7 @@ class FPGALanguageManager(QObject):
         return False
 
     def _deferred_refresh(self):
+        if sip.isdeleted(self): return
         self.pending=False
         self.refresh()
 
@@ -133,7 +141,7 @@ class FPGALanguageManager(QObject):
         previous=obj.property(prop)
         source=previous[0] if previous and current==previous[1] else current
         rendered=self.text(source)
-        obj.setProperty(prop,[source,rendered])
+        if previous != [source,rendered]: obj.setProperty(prop,[source,rendered])
         if current!=rendered: setter(rendered)
 
     def _item(self,item):
@@ -142,12 +150,16 @@ class FPGALanguageManager(QObject):
         previous=item.data(Qt.UserRole+843)
         source=previous[0] if previous and current==previous[1] else current
         rendered=self.text(source)
-        item.setData(Qt.UserRole+843,[source,rendered])
+        if previous != [source,rendered]: item.setData(Qt.UserRole+843,[source,rendered])
         if current!=rendered: item.setText(rendered)
 
     def _widgets(self,root):
         for obj in [root]+root.findChildren(QWidget):
             if obj.property('fpgaLanguageSelector'): continue
+            if isinstance(obj,(QLabel,QAbstractButton,QGroupBox,QProgressBar,QMessageBox,QComboBox)):
+                self._dynamic_widgets.add(obj)
+            if isinstance(obj,(QListWidget,QTableWidget)):
+                self._watch_items(obj)
             self._field(obj,'tooltip',obj.toolTip,obj.setToolTip)
             self._field(obj,'window',obj.windowTitle,obj.setWindowTitle)
             if isinstance(obj,(QLabel,QAbstractButton)):
@@ -163,20 +175,11 @@ class FPGALanguageManager(QObject):
                 for i in range(obj.count()):
                     self._field(obj,'tab_'+str(i),lambda i=i:obj.tabText(i),lambda text,i=i:obj.setTabText(i,text))
             if isinstance(obj,QComboBox):
-                blocker=QSignalBlocker(obj)
-                old=obj.property('_fpga_l10n_combo') or []
-                values=[]
-                for i in range(obj.count()):
-                    current=obj.itemText(i)
-                    source=old[i][0] if i<len(old) and current==old[i][1] else current
-                    translated=self.text(source)
-                    values.append([source,translated])
-                    if current!=translated: obj.setItemText(i,translated)
-                obj.setProperty('_fpga_l10n_combo',values)
-                del blocker
+                self._combo(obj)
             if isinstance(obj,QListWidget):
                 blocker=QSignalBlocker(obj)
                 for i in range(obj.count()): self._item(obj.item(i))
+                self._list_counts[obj]=obj.count()
                 del blocker
             if isinstance(obj,QTableWidget):
                 blocker=QSignalBlocker(obj)
@@ -195,8 +198,89 @@ class FPGALanguageManager(QObject):
                 scenes.add(widget.scene())
         for scene in scenes:
             for item in scene.items():
+                if isinstance(item,pg.LegendItem): self._legends.add(item)
                 if isinstance(item,pg.LabelItem):
+                    self._plot_labels.add(item)
                     self._field(item,'label',lambda:item.text,lambda text:item.setText(text,**item.opts))
+
+    def _watch_items(self, widget):
+        if widget in self._watched_views: return
+        self._watched_views.add(widget)
+        target=ref(widget)
+        def changed(item):
+            if not getattr(self,'active',False) or self.updating or self.language=='ko': return
+            widget=target()
+            if widget is None or sip.isdeleted(widget): return
+            self.updating=True
+            try:
+                blocker=QSignalBlocker(widget)
+                self._item(item)
+                del blocker
+            finally:
+                self.updating=False
+        widget.itemChanged.connect(changed)
+
+    def _combo(self,obj):
+        blocker=QSignalBlocker(obj)
+        old=obj.property('_fpga_l10n_combo') or []
+        values=[]
+        for i in range(obj.count()):
+            current=obj.itemText(i)
+            source=old[i][0] if i<len(old) and current==old[i][1] else current
+            translated=self.text(source)
+            values.append([source,translated])
+            if current!=translated: obj.setItemText(i,translated)
+        if old!=values: obj.setProperty('_fpga_l10n_combo',values)
+        del blocker
+
+    def _poll(self):
+        # Korean is the source language: no polling/translation work is needed.
+        # English checks cached dynamic labels and newly appended list items,
+        # never every row of an inactive table or every item in a long list.
+        if self.updating or not self.active or self.language=='ko': return
+        self.updating=True
+        try:
+            for obj in list(self._dynamic_widgets):
+                if sip.isdeleted(obj):
+                    self._dynamic_widgets.discard(obj)
+                    continue
+                if isinstance(obj,(QLabel,QAbstractButton)):
+                    self._field(obj,'text',obj.text,obj.setText)
+                if isinstance(obj,QGroupBox): self._field(obj,'title',obj.title,obj.setTitle)
+                if isinstance(obj,QProgressBar): self._field(obj,'format',obj.format,obj.setFormat)
+                if isinstance(obj,QComboBox): self._combo(obj)
+                if isinstance(obj,QMessageBox):
+                    self._field(obj,'window',obj.windowTitle,obj.setWindowTitle)
+                    self._field(obj,'message',obj.text,obj.setText)
+            for obj in list(self._watched_views):
+                if sip.isdeleted(obj):
+                    self._watched_views.discard(obj)
+                    continue
+                if not isinstance(obj,QListWidget): continue
+                count=obj.count()
+                previous=self._list_counts.get(obj,0)
+                # Tail polling also catches capped lists which remove an old
+                # row on each append. Existing edits use itemChanged directly.
+                start=min(previous,count)
+                if count==previous: start=max(0,count-8)
+                for index in range(start,count):
+                    item=obj.item(index)
+                    old=item.data(Qt.UserRole+843)
+                    if not old or item.text()!=old[1]: self._item(item)
+                self._list_counts[obj]=count
+            for legend in list(self._legends):
+                if sip.isdeleted(legend):
+                    self._legends.discard(legend)
+                    continue
+                for _,label in legend.items:
+                    self._plot_labels.add(label)
+            for item in list(self._plot_labels):
+                if sip.isdeleted(item):
+                    self._plot_labels.discard(item)
+                else:
+                    self._field(item,'label',lambda:item.text,lambda text:item.setText(text,**item.opts))
+        finally:
+            self.updating=False
 
     def refresh(self,root=None):
         if self.updating or not self.active: return
@@ -213,6 +297,11 @@ class FPGALanguageManager(QObject):
     def shutdown(self):
         self.active=False
         self.timer.stop()
+        self._dynamic_widgets.clear()
+        self._plot_labels.clear()
+        self._legends.clear()
+        self._watched_views.clear()
+        self._list_counts.clear()
         QApplication.instance().removeEventFilter(self)
 
 

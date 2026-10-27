@@ -1,0 +1,9 @@
+﻿drive,complete,failed,detrended_std_hz_mean,detrended_std_hz_std,drift_hz_per_s_mean,drift_hz_per_s_std,allan_hz_mean,allan_hz_std,q_mean,q_std
+0.05,0,3,,,,,,,,
+0.1,0,3,,,,,,,,
+0.2,0,3,,,,,,,,
+0.3,0,3,,,,,,,,
+0.4,0,3,,,,,,,,
+0.5,0,3,,,,,,,,
+0.6,1,2,0.24106810071142018,,0.0002735004982077716,,0.019785173573907848,,88.88373330935335,
+0.7,0,3,,,,,,,,

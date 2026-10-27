@@ -6,6 +6,7 @@ import json
 
 import numpy as np
 import pyqtgraph as pg
+from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (QAbstractSpinBox, QCheckBox, QComboBox, QDoubleSpinBox,
                              QGridLayout, QGroupBox, QHBoxLayout,
                              QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox,
@@ -95,6 +96,23 @@ class AutoSweepMixin:
         self.auto_open_btn.clicked.connect(self.open_auto_session)
         buttons.addWidget(self.auto_open_btn)
         layout.addLayout(buttons)
+        manual = QHBoxLayout()
+        self.auto_manual_frequency = QDoubleSpinBox()
+        self.auto_manual_frequency.setRange(1, 6249999)
+        self.auto_manual_frequency.setDecimals(3)
+        self.auto_manual_frequency.setSuffix(" Hz")
+        self.auto_manual_half = QDoubleSpinBox()
+        self.auto_manual_half.setRange(1, 100000)
+        self.auto_manual_half.setValue(100)
+        self.auto_manual_half.setSuffix(" Hz")
+        self.auto_manual_run_btn = QPushButton("선택 주파수 주변 Fine 재측정")
+        self.auto_manual_run_btn.clicked.connect(self.start_manual_auto_fine)
+        manual.addWidget(QLabel("모드 선택 → 진폭 그래프 클릭 / 중심"))
+        manual.addWidget(self.auto_manual_frequency)
+        manual.addWidget(QLabel("± 반폭"))
+        manual.addWidget(self.auto_manual_half)
+        manual.addWidget(self.auto_manual_run_btn)
+        layout.addLayout(manual)
         self.auto_path_label = QLabel("실행마다 별도 폴더에 coarse/fine CSV, 설정, 요약 저장")
         self.auto_path_label.setWordWrap(True)
         layout.addWidget(self.auto_path_label)
@@ -111,6 +129,7 @@ class AutoSweepMixin:
         self.auto_amp_plot.setLabel("left", "Amplitude", units="counts")
         self.auto_amp_plot.setLabel("bottom", "Frequency", units="Hz")
         self.auto_amp_plot.addLegend()
+        self.auto_amp_plot.scene().sigMouseClicked.connect(self._pick_auto_peak)
         self.auto_phase_plot = pg.PlotWidget(title="위상")
         self.auto_phase_plot.setLabel("left", "Phase", units="deg")
         self.auto_phase_plot.setLabel("bottom", "Frequency", units="Hz")
@@ -122,6 +141,46 @@ class AutoSweepMixin:
         self._auto_live_curve = None
         self._auto_live_phase = None
         self._auto_current_stage = None
+
+    def _pick_auto_peak(self, event):
+        if self._auto_busy() or event.button() != Qt.LeftButton or self.auto_view.currentData() is None:
+            return
+        view = self.auto_amp_plot.getPlotItem().vb
+        if not view.sceneBoundingRect().contains(event.scenePos()):
+            return
+        frequency = view.mapSceneToView(event.scenePos()).x()
+        self.auto_manual_frequency.setValue(frequency)
+        self._draw_auto_results()
+        self.auto_status.setText(f"수동 선택 {frequency:.3f} Hz · 반폭을 설정하고 Fine 재측정하세요.")
+
+    def start_manual_auto_fine(self):
+        if self._auto_busy():
+            return
+        try:
+            mode = self.auto_view.currentData()
+            if mode is None or self.auto_directory is None:
+                raise ValueError("측정 결과에서 재측정할 모드를 먼저 선택하세요.")
+            record = next(r for r in self.auto_records if r["mode"] == mode)
+            source = self.auto_directory
+            saved = json.loads((source / "settings.json").read_text(encoding="utf-8"))
+            plan = next(p for p in saved["plans"] if p["mode"] == mode)
+            center, half = self.auto_manual_frequency.value(), self.auto_manual_half.value()
+            if not plan["allowed_low"] < center < plan["allowed_high"]:
+                raise ValueError("선택 주파수가 이 모드의 허용 탐색 범위를 벗어났습니다.")
+            settings, beam, modes, _ = self._auto_configuration()
+            from dataclasses import replace
+            settings = replace(settings, first_mode=mode, last_mode=mode)
+            directory = source.parent / datetime.now().strftime("manual_fine_%Y%m%d_%H%M%S_%f")
+            # start_auto_sweep supplies the same connection, exclusion and stop
+            # handling as an automatic run. Use the saved plan even if theory
+            # controls have since changed.
+            configuration = (settings, beam, modes, [dict(plan, theory_hz=record["theory_hz"])])
+            self._auto_manual_request = (configuration, (center, half), str(source))
+            self.start_auto_sweep(directory=directory)
+        except Exception as exc:
+            QMessageBox.warning(self, "수동 Fine 재측정", str(exc))
+        finally:
+            self._auto_manual_request = None
 
     def _auto_settings_widgets(self):
         return {**{"auto_"+key: widget for key, widget in self.auto_fields.items()},
@@ -171,7 +230,8 @@ class AutoSweepMixin:
                 worker = getattr(self, name, None)
                 if worker and worker.isRunning():
                     raise RuntimeError("진행 중인 FPGA 측정이 끝난 뒤 자동 스윕을 시작하세요.")
-            settings, beam, modes, plans = self._auto_configuration()
+            request = getattr(self, "_auto_manual_request", None)
+            settings, beam, modes, plans = request[0] if request else self._auto_configuration()
             if directory is None:
                 parent = QFileDialog.getExistingDirectory(self, "자동 스윕 저장 위치", str(Path.cwd()))
                 if not parent:
@@ -186,6 +246,10 @@ class AutoSweepMixin:
             if self.pll_enable_btn.isChecked():
                 self.pll_enable_btn.setChecked(False)
             worker = self._auto_backend(plans, modes, settings, directory, beam)
+            if request:
+                worker.plans = plans
+                worker.manual_selection = request[1]
+                worker.context.update(source_session=request[2], manual_selection_hz=request[1])
             self._save_last_settings()
             self.auto_stages = []
             self.auto_records = [dict(mode=p["mode"], theory_hz=p["theory_hz"], status="pending", notes=[]) for p in plans]
@@ -351,6 +415,10 @@ class AutoSweepMixin:
                 with np.load(fit_path, allow_pickle=False) as fit:
                     self.auto_amp_plot.plot(fit["freqs"], fit["R"], pen=pg.mkPen("#222222", width=1), name=f"M{record['mode']} fit")
                     self.auto_phase_plot.plot(fit["freqs"], fit["theta"], pen=pg.mkPen("#222222", width=1))
+        if selected is not None:
+            self.auto_amp_plot.addItem(pg.InfiniteLine(
+                self.auto_manual_frequency.value(), pen=pg.mkPen("#e66101", style=Qt.DashLine),
+                label="수동 선택"), ignoreBounds=True)
         self.auto_amp_plot.enableAutoRange()
         self.auto_phase_plot.enableAutoRange()
         live = getattr(self, "_auto_current_stage", None)

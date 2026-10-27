@@ -25,6 +25,7 @@ from fpga_registers import ModeFields, PLLUserParameters
 from fpga_transport import NetworkProfile
 from resonance_fit import assess_fit_quality, fit_complex_resonance
 from sweep_math import average_complex_samples
+from sweep_diagnostics import DIAGNOSTIC_KEYS, signal_diagnostics, save_diagnostics
 
 
 APP_VERSION = "2026.09.17.1"
@@ -75,13 +76,15 @@ class SweepWorker(QThread):
     completed = pyqtSignal(object)
     failed = pyqtSignal(str)
 
-    def __init__(self, controller, parameters, frequencies, settle_s, samples_per_point):
+    def __init__(self, controller, parameters, frequencies, settle_s, samples_per_point,
+                 condition_settle_s=0.0):
         super().__init__()
         self.controller = controller
         self.parameters = parameters
         self.frequencies = np.asarray(frequencies, float)
         self.settle_s = float(settle_s)
         self.samples_per_point = int(samples_per_point)
+        self.condition_settle_s = float(condition_settle_s)
         self.stop_requested = False
         self.last_result = {}
 
@@ -99,6 +102,10 @@ class SweepWorker(QThread):
         deadline = time.monotonic() + max(2.0, self.settle_s + 2.0)
         while len(words) < needed and time.monotonic() < deadline and not self.stop_requested:
             for batch in self.controller.drain_stream():
+                status = batch.sequence_classification
+                self._packet_stats['missing_packets'] += batch.missing_packets
+                for classification, key in (("restart", "restart_packets"), ("duplicate", "duplicate_packets"), ("reordered", "reordered_packets")):
+                    self._packet_stats[key] += int(status == classification)
                 if batch.sequence_classification in ("duplicate", "reordered"):
                     continue
                 words.extend(batch.values.tolist())
@@ -122,6 +129,8 @@ class SweepWorker(QThread):
         """
         rows = []
         requested = []
+        diagnostics = []
+        raw_points, raw_frequencies, raw_x, raw_y, raw_offsets = [], [], [], [], [0]
         hardware = isinstance(self.controller, FPGAController)
         try:
             if self.stop_requested:
@@ -140,6 +149,8 @@ class SweepWorker(QThread):
             if self.stop_requested:
                 return
             self.controller.start_fixed(stream=hardware)
+            self.applied_parameters = self.controller.last_parameters if hardware else self.parameters
+            self._pause(self.condition_settle_s)
             if hardware:
                 self._pause(0.250)
                 self.controller.drain_stream(1000)
@@ -156,13 +167,33 @@ class SweepWorker(QThread):
                     # received after the requested settle interval belong to
                     # this sweep point.
                     self.controller.drain_stream(1000)
+                    self._packet_stats = dict.fromkeys(DIAGNOSTIC_KEYS[3:7], 0)
+                    dropped_before = self.controller.dropped_local_batches
+                    acquisition_start = time.monotonic()
                     samples = self._hardware_complex_samples()
                 else:
+                    self._packet_stats = dict.fromkeys(DIAGNOSTIC_KEYS[3:7], 0)
+                    dropped_before = 0
+                    acquisition_start = time.monotonic()
                     samples = self.controller.complex_response(frequency, self.samples_per_point)
                 if samples is None or self.stop_requested:
                     break
                 z, x_sem, y_sem, covariance, count = average_complex_samples(
                     samples.real, samples.imag)
+                elapsed = time.monotonic() - acquisition_start
+                dropped = self.controller.dropped_local_batches - dropped_before if hardware else 0
+                magnitude, coherence, flags = signal_diagnostics(samples, rows[-1][1] if rows else None)
+                if dropped or any(self._packet_stats.values()):
+                    flags |= 4
+                diagnostics.append((magnitude, coherence, elapsed,
+                                    *(self._packet_stats[k] for k in DIAGNOSTIC_KEYS[3:7]), dropped, flags))
+                if (not rows or flags) and len(raw_points) < 64:
+                    capture = samples[:8192]
+                    raw_points.append(len(rows))
+                    raw_frequencies.append(actual)
+                    raw_x.extend(capture.real)
+                    raw_y.extend(capture.imag)
+                    raw_offsets.append(len(raw_x))
                 requested.append(float(frequency))
                 rows.append((actual, abs(z), np.angle(z, deg=True), z.real, z.imag,
                              x_sem, y_sem, covariance, count))
@@ -173,6 +204,11 @@ class SweepWorker(QThread):
             self.last_result = {name: np.asarray(values, float)
                                 for name, values in zip(names, columns)}
             self.last_result["requested_freqs"] = np.asarray(requested, float)
+            for i, key in enumerate(DIAGNOSTIC_KEYS):
+                self.last_result[key] = np.asarray([row[i] for row in diagnostics])
+            for key, values in (("point_index", raw_points), ("frequency_hz", raw_frequencies),
+                                ("offsets", raw_offsets), ("X", raw_x), ("Y", raw_y)):
+                self.last_result['raw_diag_' + key] = np.asarray(values)
             try:
                 self.controller.stop_output()
             finally:
@@ -546,10 +582,11 @@ class FPGAWindow(QMainWindow):
             return
         path, _ = QFileDialog.getSaveFileName(self, "Sweep CSV 저장", "fpga_sweep.csv", "CSV (*.csv)")
         if not path: return
-        names = list(self.last_sweep)
+        names = [k for k in self.last_sweep if not k.startswith('raw_diag_')]
         with open(path, "w", newline="", encoding="utf-8-sig") as handle:
             writer = csv.writer(handle); writer.writerow(names)
             writer.writerows(zip(*[self.last_sweep[name] for name in names]))
+        save_diagnostics(path, self.last_sweep)
 
     def start_tracking(self):
         if self.controller is None:

@@ -1,0 +1,154 @@
+{
+  "initial": {
+    "frequency_hz": 48195.95778826624,
+    "q": 90.61988936598239,
+    "fit_f0_hz": 48192.89381935816,
+    "linewidth_hz": 531.8136466126518,
+    "low_hz": 46000.0,
+    "high_hz": 50000.0,
+    "original_frequency_hz": 48144.5,
+    "path": "C:\\Users\\user\\Desktop\\김세호\\ResonanceGUI\\PLL_drive_test\\pll_noise_20261026_211738_332974\\run_0006\\diagnostics\\fpga_initial_resonance_20261026_213259_665730.json"
+  },
+  "error_zero": {
+    "delay_turns": 0.7919047480650395,
+    "error_counts": 8154.5,
+    "error_span_counts": 33171238.5,
+    "coarse_delay_turns": 0.7917074876636278,
+    "fine_step_turns": 0.00390625,
+    "fine_error_span_counts": 6518703.5,
+    "fine_attempts": 1,
+    "drive_fraction": 0.3,
+    "center_hz": 48195.95778826624,
+    "path": "C:\\Users\\user\\Desktop\\김세호\\ResonanceGUI\\PLL_drive_test\\pll_noise_20261026_211738_332974\\run_0006\\diagnostics\\fpga_delay_calibration_20261026_213309_218472.json"
+  },
+  "peak": {
+    "delay_turns": 0.7919047480650395,
+    "contrast_counts": 1020.0,
+    "peak": {
+      "offset_turns": 0.0,
+      "delay_turns": 0.7919047480650395,
+      "frequency_hz": 48196.94731850177,
+      "frequency_jitter_hz": 0.015146113579002361,
+      "amplitude_counts": 261121.0,
+      "amplitude_uncertainty_counts": 0.0,
+      "amplitude_measurement": {
+        "block_samples": 1250,
+        "block_medians": [
+          261121.0,
+          261121.0,
+          261121.0,
+          261121.0
+        ],
+        "nominal_block_duration_s": 0.10000000000000002,
+        "raw_sample_count": 5000,
+        "repeatability_counts": 0.0,
+        "method": "spread of four fixed-duration-window medians; no sqrt(N) division"
+      }
+    },
+    "selected_contrast_counts": 1020.0,
+    "selection": "nearest original delay within resolved maximum plateau",
+    "plateau_low_turns": -0.001953,
+    "plateau_high_turns": 0.0009765000000000004,
+    "magnitude_quantum_estimate_counts": 0.25,
+    "tolerance_counts": 354.34139999999996,
+    "search_half_width_turns": 0.003906,
+    "verification_limit_counts": 1305.605,
+    "reference": {
+      "offset_turns": 0.0,
+      "delay_turns": 0.7919047480650395,
+      "frequency_hz": 48196.129500865936,
+      "frequency_jitter_hz": 0.021574669517576694,
+      "amplitude_counts": 259850.5,
+      "amplitude_uncertainty_counts": 126.25,
+      "amplitude_measurement": {
+        "block_samples": 1250,
+        "block_medians": [
+          259847.5,
+          259851.0,
+          260100.0,
+          259850.0
+        ],
+        "nominal_block_duration_s": 0.10000000000000002,
+        "raw_sample_count": 5000,
+        "repeatability_counts": 126.25,
+        "method": "spread of four fixed-duration-window medians; no sqrt(N) division"
+      }
+    },
+    "end_reference": {
+      "offset_turns": 0.0,
+      "delay_turns": 0.7919047480650395,
+      "frequency_hz": 48196.85127586126,
+      "frequency_jitter_hz": 0.025889603421092033,
+      "amplitude_counts": 260867.75,
+      "amplitude_uncertainty_counts": 2.5,
+      "amplitude_measurement": {
+        "block_samples": 1250,
+        "block_medians": [
+          260868.5,
+          260870.0,
+          260865.0,
+          260867.0
+        ],
+        "nominal_block_duration_s": 0.10000000000000002,
+        "raw_sample_count": 5000,
+        "repeatability_counts": 2.5,
+        "method": "spread of four fixed-duration-window medians; no sqrt(N) division"
+      }
+    },
+    "verification": {
+      "offset_turns": 0.0,
+      "delay_turns": 0.7919047480650395,
+      "frequency_hz": 48196.79306820035,
+      "frequency_jitter_hz": 0.012944801710546017,
+      "amplitude_counts": 260871.25,
+      "amplitude_uncertainty_counts": 127.5,
+      "amplitude_measurement": {
+        "block_samples": 1250,
+        "block_medians": [
+          260866.0,
+          260870.5,
+          260872.0,
+          261121.0
+        ],
+        "nominal_block_duration_s": 0.10000000000000002,
+        "raw_sample_count": 5000,
+        "repeatability_counts": 127.5,
+        "method": "spread of four fixed-duration-window medians; no sqrt(N) division"
+      }
+    },
+    "context": {
+      "center_hz": 48195.95778826624,
+      "cic_rate": 8000,
+      "drive_fraction": 0.3,
+      "agc": false
+    },
+    "path": "C:\\Users\\user\\Desktop\\김세호\\ResonanceGUI\\PLL_drive_test\\pll_noise_20261026_211738_332974\\run_0006\\diagnostics\\fpga_delay_peak_20261026_213407_824994.json"
+  },
+  "applied_parameters": {
+    "frequency_hz": 48195.95778826624,
+    "minimum_frequency_hz": 47695.95778826624,
+    "maximum_frequency_hz": 48695.95778826624,
+    "resonator_q": 90.61988936598239,
+    "loop_bandwidth_hz": 80.0,
+    "loop_order": 1,
+    "cic_rate": 8000,
+    "cic_bit_shift": 21,
+    "pll_delay_turns": 0.7919047480650395,
+    "drive_amplitude_fraction": 0.3,
+    "feedback_delay": 0.0,
+    "feedback_gain": 0.1,
+    "mode": {
+      "run": true,
+      "enable_agc": false,
+      "send_data_to_pc": true,
+      "run_nco_at_fixed_frequency": false,
+      "impulse": false,
+      "input_source": 0,
+      "signal_of_interest": 0,
+      "dac_a_output": 1,
+      "dac_b_output": 0,
+      "pll_datarate_decimation": 0
+    }
+  },
+  "hardware_lock_flag_available": false
+}
