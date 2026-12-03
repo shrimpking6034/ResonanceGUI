@@ -32,15 +32,46 @@ class FastCalibration(FPGADelayCalibrationWorker):
         return float(3e7*np.sin(2*np.pi*(delay-zero))),10.
 
 
+class MovingZeroCalibration(FastCalibration):
+    """Replay the scale of the recorded broad/reverse shift, with a simulated fresh pass."""
+    coarse_zero=.065
+    fine_zero=.06925
+    confirmation_zero=.07165
+    recent_zero=.07250
+    residual_zero=None
+    stage=None
+
+    def _local_zero_pass(self, measure, stage, *args, **kwargs):
+        self.stage=stage
+        try:
+            return super()._local_zero_pass(measure,stage,*args,**kwargs)
+        finally:
+            self.stage=None
+
+    def _measure_delay(self, delay):
+        if self.calls < 16:
+            return super()._measure_delay(delay)
+        self.calls+=1
+        if self.stage == "confirmation":
+            zero=self.confirmation_zero
+        elif self.stage == "local_recheck":
+            zero=self.recent_zero
+        elif self.calls == 50:
+            zero=self.recent_zero if self.residual_zero is None else self.residual_zero
+        else:
+            zero=self.fine_zero
+        return ((delay-zero+.5)%1-.5)*1e7,1000.
+
+
 class CalibrationDiagnosticsTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls): cls.app=QApplication.instance() or QApplication([])
 
-    def run_worker(self,**kwargs):
+    def run_worker(self,worker_class=FastCalibration,**kwargs):
         c=FakeFPGA()
         p=PLLUserParameters(118000,117500,118500,140,80)
         with tempfile.TemporaryDirectory() as folder:
-            w=FastCalibration(c,p,directory=folder)
+            w=worker_class(c,p,directory=folder)
             for k,v in kwargs.items(): setattr(w,k,v)
             errors=[];results=[]
             w.failed.connect(errors.append);w.completed.connect(results.append);w.run()
@@ -116,6 +147,60 @@ class CalibrationDiagnosticsTests(unittest.TestCase):
         self.assertEqual(confirmation['acquisition_order_turns'],confirmation['delays'][::-1])
         self.assertLessEqual(confirmation['shift_turns'],1/512)
         self.assertTrue(log['verification']['accepted'])
+
+    def test_compact_zero_uses_two_fresh_passes_and_a_residual_before_accepting(self):
+        errors,results,log=self.run_worker(prefer_compact_zero=True)
+        self.assertEqual(errors,[])
+        self.assertAlmostEqual(results[0]["delay_turns"],.053,delta=1e-5)
+        self.assertEqual(results[0]["zero_validation_method"],"compact")
+        compact=log["compact_zero"]
+        self.assertTrue(compact["accepted"])
+        self.assertTrue(compact["verification"]["accepted"])
+        self.assertEqual(compact["initial"]["acquisition_order_turns"],
+                         compact["confirmation"]["acquisition_order_turns"][::-1])
+        self.assertEqual(log["fine_attempts"],[])
+        self.assertEqual(len(log["measurements"]),35)
+
+    def test_compact_missing_crossing_falls_back_to_full_calibration(self):
+        errors,results,log=self.run_worker(prefer_compact_zero=True,fine_zero=.08)
+        self.assertEqual(errors,[])
+        self.assertFalse(log["compact_zero"]["accepted"])
+        self.assertEqual(results[0]["zero_validation_method"],"reverse_confirmation")
+        self.assertEqual(results[0]["fine_attempts"],2)
+        self.assertAlmostEqual(results[0]["delay_turns"],.08,delta=1e-5)
+
+    def test_short_local_recheck_can_recover_from_stale_fine_scan(self):
+        errors,results,log=self.run_worker(MovingZeroCalibration)
+        self.assertEqual(errors,[])
+        result=results[0]
+        self.assertEqual(result["zero_validation_method"],"local_recheck")
+        self.assertEqual(result["fine_attempts"],1)
+        self.assertAlmostEqual(result["delay_turns"],.07250)
+        attempt=log["fine_attempts"][0]
+        self.assertGreater(attempt["confirmation"]["shift_turns"],1/512)
+        recent=attempt["local_recheck"]
+        self.assertLess(recent["shift_turns"],1/512)
+        self.assertEqual(len(recent["delays"]),7)
+        self.assertTrue(log["verification"]["accepted"])
+        self.assertAlmostEqual(log["verification"]["delay_turns"],.07250)
+        self.assertEqual(len(log["measurements"]),50)
+
+    def test_local_recheck_rejects_continued_movement_without_increasing_tolerance(self):
+        errors,results,log=self.run_worker(MovingZeroCalibration,recent_zero=.075)
+        self.assertFalse(results)
+        self.assertIn("국소 재확인 실패",errors[0])
+        self.assertIsNone(log["verification"])
+        for attempt in log["fine_attempts"]:
+            recent=attempt["local_recheck"]
+            self.assertFalse(recent["accepted"])
+            self.assertGreater(recent["shift_turns"],recent["shift_limit_turns"])
+
+    def test_local_recheck_still_requires_independent_final_residual(self):
+        errors,results,log=self.run_worker(MovingZeroCalibration,residual_zero=.076)
+        self.assertFalse(results)
+        self.assertIn("잔차",errors[0])
+        self.assertTrue(log["fine_attempts"][0]["local_recheck"]["accepted"])
+        self.assertFalse(log["verification"]["accepted"])
 
     def test_cancel_preserves_partial_measurements(self):
         errors,_,log=self.run_worker(cancel_at=19)

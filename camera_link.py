@@ -16,15 +16,18 @@ class DirectionHistory:
         self.changes = []
         self.latest_t = None
 
-    def observe(self, t, a, b):
+    def observe(self, t, a, b, *, semantic=False, flow=None):
         item = (float(t), float(a), float(b))
         if not all(math.isfinite(v) for v in item):
             return
         self.latest_t = float(t)
         if self.changes and t < self.changes[-1][0]:
             self.changes.clear()
-        if not self.changes or item[1:] != self.changes[-1][1:]:
-            self.changes.append(item)
+        # Feedback corrections are not direction switches. Preserve a measured
+        # sign/unknown marker, plus the real output pair at that transition.
+        marker = (True, flow) if semantic else (False, item[1], item[2])
+        if not self.changes or marker != self.changes[-1][3]:
+            self.changes.append((*item, marker))
         while len(self.changes) > 2 and self.changes[1][0] < t - 60:
             del self.changes[0]
         if len(self.changes) > 4096:
@@ -40,12 +43,19 @@ class DirectionHistory:
         index = bisect_right(times, left) - 1
         if index < 0 or index + 1 < len(times) and times[index + 1] <= right:
             return None
-        _, a, b = self.changes[index]
-        if abs(a - b) < 1e-6:
-            return None
+        _, a, b, marker = self.changes[index]
+        if marker[0]:
+            if marker[1] not in ('A_to_B', 'B_to_A'):
+                return None
+            a_to_b = marker[1] == 'A_to_B'
+        else:
+            if abs(a - b) < 1e-6:
+                return None
+            a_to_b = a > b
         lv, rv = (a, b) if a_is_left else (b, a)
-        return dict(direction='LEFT_TO_RIGHT' if lv > rv else 'RIGHT_TO_LEFT',
-                    left_voltage=lv, right_voltage=rv)
+        return dict(direction='LEFT_TO_RIGHT' if a_to_b == a_is_left else 'RIGHT_TO_LEFT',
+                    left_voltage=lv, right_voltage=rv,
+                    direction_source='measured_feedback_sign' if marker[0] else 'command_voltage_order')
 
 
 class CameraLink:

@@ -16,6 +16,17 @@ from scipy.signal import butter, sosfiltfilt
 PAPER_VISUAL_REFERENCE_HZ = 0.0225
 
 
+def _pressure_change_times(data, t):
+    runs = []
+    for name in ('PressureCommand_A_V', 'PressureCommand_B_V'):
+        if name in data:
+            values = data[name].to_numpy(dtype=float)
+            changed = (np.isfinite(values[1:]) & np.isfinite(values[:-1])
+                       & (values[1:] != values[:-1]))
+            runs.append(t[1:][changed])
+    return np.unique(np.concatenate(runs)) if runs else np.empty(0, dtype=float)
+
+
 def _event_bounds(event, guard_s):
     """Return the excluded event interval, including a user-selected guard."""
     center = float(event['time_s'])
@@ -62,9 +73,16 @@ def analyze_mit_noise(data, events, guard_s=0.25, cutoff_hz=1.0, order=2,
     if not required <= set(data.columns):
         raise ValueError('원본에 Time_s, Frequency_Hz 열이 필요합니다.')
 
-    d = data.loc[:, ['Time_s', 'Frequency_Hz']].dropna().sort_values('Time_s')
-    t_all = d.Time_s.to_numpy(dtype=float)
-    f_all = d.Frequency_Hz.to_numpy(dtype=float)
+    t_all = data.Time_s.to_numpy(dtype=float)
+    f_all = data.Frequency_Hz.to_numpy(dtype=float)
+    # The review loader already supplies sorted, aligned arrays. Retain the
+    # standalone function's NaN removal and sorting for other callers.
+    valid = ~(np.isnan(t_all) | np.isnan(f_all))
+    if not valid.all():
+        t_all, f_all = t_all[valid], f_all[valid]
+    if np.any(t_all[1:] < t_all[:-1]):
+        indices = np.argsort(t_all)
+        t_all, f_all = t_all[indices], f_all[indices]
     if len(t_all) < 8 or np.any(np.diff(t_all) <= 0):
         raise ValueError('시간 열은 중복 없이 증가하는 유효 표본을 포함해야 합니다.')
 
@@ -78,12 +96,7 @@ def analyze_mit_noise(data, events, guard_s=0.25, cutoff_hz=1.0, order=2,
                    *intervals,(bounds[-1][1],min(t_all[-1],bounds[-1][1]+edge_duration_s))]
         # A pressure transition is not stationary baseline noise. Split local
         # extension segments around recorded command changes using the guard.
-        transition_times=[]
-        for col in ('PressureCommand_A_V','PressureCommand_B_V'):
-            if col in data:
-                command=data[col].to_numpy(dtype=float);times=data.Time_s.to_numpy(dtype=float)
-                transition_times.extend(times[1:][np.isfinite(command[1:])&np.isfinite(command[:-1])&(np.diff(command)!=0)])
-        for change in sorted(set(transition_times)):
+        for change in _pressure_change_times(data, data.Time_s.to_numpy(dtype=float)):
             updated=[]
             for start,end in intervals:
                 left,right=float(change)-guard_s,float(change)+guard_s
@@ -96,11 +109,12 @@ def analyze_mit_noise(data, events, guard_s=0.25, cutoff_hz=1.0, order=2,
         if end <= start:
             rows.append(_empty_segment(segment_index, start, end, 'overlap', '인접 후보의 제외 구간이 겹칩니다.'))
             continue
-        mask = (t_all >= start) & (t_all <= end)
-        t, f = t_all[mask], f_all[mask]
         if end - start < min_duration_s:
             rows.append(_empty_segment(segment_index, start, end, 'too_short', f'구간이 최소 길이 {min_duration_s:g} s보다 짧습니다.'))
             continue
+        left = np.searchsorted(t_all, start, side='left')
+        right = np.searchsorted(t_all, end, side='right')
+        t, f = t_all[left:right], f_all[left:right]
         if len(t) < 8:
             rows.append(_empty_segment(segment_index, start, end, 'insufficient_samples', '필터링에 필요한 표본이 부족합니다.'))
             continue
@@ -124,13 +138,14 @@ def analyze_mit_noise(data, events, guard_s=0.25, cutoff_hz=1.0, order=2,
                          duration_s=float(end-start), sample_count=int(len(t)), sampling_rate_hz=float(fs),
                          raw_std_hz=float(np.std(f, ddof=1)), sigma_mit_hz=sigma,
                          status='ok', warning=warning))
-        residual_rows.extend(dict(segment_index=segment_index, time_s=float(tt), frequency_hz=float(ff),
-                                  filtered_hz=float(hh), residual_hz=float(rr))
-                             for tt, ff, hh, rr in zip(t, f, filtered, residual))
+        residual_rows.append((np.full(len(t), segment_index), t, f, filtered, residual))
 
     segments = pd.DataFrame(rows,columns=['segment_index','start_s','end_s','duration_s','sample_count',
         'sampling_rate_hz','raw_std_hz','sigma_mit_hz','status','warning'])
-    residuals = pd.DataFrame(residual_rows, columns=['segment_index', 'time_s', 'frequency_hz', 'filtered_hz', 'residual_hz'])
+    columns = ['segment_index', 'time_s', 'frequency_hz', 'filtered_hz', 'residual_hz']
+    residuals = (pd.DataFrame({name: np.concatenate(arrays)
+                               for name, arrays in zip(columns, zip(*residual_rows))}, copy=False)
+                 if residual_rows else pd.DataFrame(columns=columns))
     valid = segments[segments.status == 'ok']
     if len(residuals):
         # Each segment mean is zero. ddof=1 matches the conventional MATLAB

@@ -8,6 +8,7 @@ from particle_review_mit_signal import save_mit_signal_analysis
 
 
 class MitSignalPanel(QtWidgets.QWidget):
+    invalidated = QtCore.pyqtSignal()
     manualAntinodesRequested = QtCore.pyqtSignal(int, object)
     automaticAntinodesRequested = QtCore.pyqtSignal(int)
     sensitivityRequested = QtCore.pyqtSignal()
@@ -69,6 +70,7 @@ class MitSignalPanel(QtWidgets.QWidget):
         self.analysis=None;self.table.setRowCount(0);self.raw.clear();self.residual.clear()
         self.quality.clear()
         self.info.setText('후보 또는 SG/MIT 설정이 바뀌었습니다. 분석을 다시 실행하세요.');self.save_btn.setEnabled(False)
+        self.invalidated.emit()
 
     def set_result(self,analysis,source=None,metadata=None):
         self.analysis=analysis;self.source=source;self.metadata=metadata or {};s=analysis['settings'];out=analysis['summary']
@@ -80,6 +82,9 @@ class MitSignalPanel(QtWidgets.QWidget):
         for i,r in enumerate(out.itertuples()):
             status=r.status if not r.warning else f'{r.status}: {r.warning}'
             if getattr(r,'selection_source','auto')=='manual':status='수동 · '+status
+            rejected = getattr(r, 'rejected_weak_peak_count', 0)
+            if rejected:
+                status += f' · 약한 피크 {rejected}개 제외'
             vals=[r.event_index,r.time_s,r.antinode_count,r.direction,r.first_delta_hz,r.last_delta_hz,r.mean_delta_hz,r.relative_difference_percent,r.snr_mit,status]
             for j,v in enumerate(vals):
                 text=f'{v:.5f}' if isinstance(v,(float,np.floating)) and np.isfinite(v) else ('—' if isinstance(v,(float,np.floating)) else str(v))

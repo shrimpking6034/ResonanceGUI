@@ -2,7 +2,7 @@
 import numpy as np
 from PyQt5 import QtCore, QtWidgets
 import pyqtgraph as pg
-from live_savgol import savgol_frequency
+from live_savgol import savgol_frequency,window_samples_for_rate
 
 
 class SavgolPanel(QtWidgets.QWidget):
@@ -68,20 +68,19 @@ class SavgolPanel(QtWidgets.QWidget):
     def _sampling_rate(self):
         if self.data is None or len(self.data)<2:
             raise ValueError('샘플링 속도 계산에 원시 데이터가 필요합니다.')
+        if getattr(self,'_rate_source',None) is self.data:
+            return self._cached_rate
         dt=np.diff(self.data.Time_s.to_numpy(dtype=float))
         if not np.all(np.isfinite(dt)) or np.any(dt<=0):
             raise ValueError('Time_s는 유한하고 증가해야 합니다.')
         median=float(np.median(dt))
         if np.max(np.abs(dt-median))>.05*median:
             raise ValueError('표본 간격 변동이 5%를 넘어 SG 필터를 적용할 수 없습니다.')
-        return 1/median
+        self._rate_source=self.data;self._cached_rate=1/median
+        return self._cached_rate
 
     def _window_samples(self, fs):
-        # Nearest odd sample count; exact ties round upward.
-        samples=2*int(np.floor(float(self.window.value())*fs/1000/2+1e-9))+1
-        minimum=int(self.order.value())+1
-        if minimum%2==0:minimum+=1
-        return max(3,minimum,samples)
+        return window_samples_for_rate(fs,self.window.value(),int(self.order.value()))
 
     def set_source(self, data, events, selected_index=None):
         self.data = data
@@ -113,9 +112,14 @@ class SavgolPanel(QtWidgets.QWidget):
         self.redraw()
         if self.data is None or self.filtered is None:
             raise ValueError('유효한 Savitzky-Golay 설정과 원시 데이터가 필요합니다.')
-        result = self.data.copy()
+        result = self.data.copy(deep=False)
         result['Frequency_Hz'] = self.filtered
         return result
+
+    def cached_signal(self, window, order):
+        if getattr(self, '_filter_key', None) == (id(self.data), window, order):
+            return self._filter_cache
+        return None
 
     def set_settings(self, settings):
         if not settings:
@@ -161,15 +165,19 @@ class SavgolPanel(QtWidgets.QWidget):
         t = self.data.Time_s.to_numpy(dtype=float)
         y = self.data.Frequency_Hz.to_numpy(dtype=float)
         try:
-            self.filtered = savgol_frequency(y, window_length=window, polyorder=order)
+            key=(id(self.data),window,order)
+            if getattr(self,'_filter_key',None)!=key:
+                self._filter_cache=savgol_frequency(y, window_length=window, polyorder=order)
+                self._filter_key=key
+            self.filtered=self._filter_cache
         except ValueError as exc:
             self.info.setText(str(exc)); return
 
         center, event_start, event_end = self._center_and_bounds()
         half = float(self.span.value()) / 2
         lo, hi = max(float(t[0]), center - half), min(float(t[-1]), center + half)
-        mask = (t >= lo) & (t <= hi)
-        if not np.any(mask):
+        left,right=np.searchsorted(t,[lo,hi]);right=min(right+1,len(t));mask=slice(left,right)
+        if right<=left:
             self.info.setText('현재 표시 범위에 표본이 없습니다.'); return
         region = None
         if event_end > event_start:
@@ -181,15 +189,14 @@ class SavgolPanel(QtWidgets.QWidget):
                 plot.addItem(pg.LinearRegionItem(region, movable=False, brush=(40, 115, 190, 35), pen=None))
         self.overlay.plot(t[mask], y[mask], pen=pg.mkPen('#a5a5a5', width=1))
         self.overlay.plot(t[mask], self.filtered[mask], pen=pg.mkPen('#df7d17', width=2))
-        residual = y - self.filtered
-        self.residual.plot(t[mask], residual[mask], pen=pg.mkPen('#238b57', width=1))
+        shown_residual = y[mask] - self.filtered[mask]
+        self.residual.plot(t[mask], shown_residual, pen=pg.mkPen('#238b57', width=1))
         self.residual.addLine(y=0, pen=pg.mkPen('#606060', style=QtCore.Qt.DashLine))
         self.overlay.setXRange(lo, hi, padding=0)
         self.overlay.enableAutoRange(axis='y'); self.residual.enableAutoRange(axis='y')
 
-        shown_residual = residual[mask]
         raw_pp = float(np.ptp(y[mask])); smooth_pp = float(np.ptp(self.filtered[mask]))
         self.info.setText(
-            f'Fs {fs:,.2f} Hz · order {order} · 요청 {self.window.value():.3f} ms → 적용 {1000 * window / fs:.3f} ms ({window}표본) · 표시 {np.count_nonzero(mask):,}표본\n'
+            f'Fs {fs:,.2f} Hz · order {order} · 요청 {self.window.value():.3f} ms → 적용 {1000 * window / fs:.3f} ms ({window}표본) · 표시 {right-left:,}표본\n'
             f'현재 화면 raw−SG SD {np.std(shown_residual, ddof=1):.5f} Hz · peak-to-peak raw/SG {raw_pp:.5f}/{smooth_pp:.5f} Hz'
         )

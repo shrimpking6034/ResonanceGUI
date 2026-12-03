@@ -31,7 +31,7 @@ class CameraLinkMixin:
         self.camera_guard.setDecimals(3)
         self.camera_guard.setValue(.25)
         self.camera_guard.setSuffix(' s')
-        self.camera_guard.setToolTip('입자 구간 전후 이 시간 안에 압력 명령 변경이 있으면 카메라 전송만 생략합니다. 실제 유동 안정화 시간으로 보정하세요.')
+        self.camera_guard.setToolTip('수동 전압 변경 또는 차압 자동 제어의 방향/안정화 상태 전환 전후에는 카메라 전송을 생략합니다. 작은 자동 보정은 방향 전환으로 취급하지 않습니다.')
         self.camera_status = QLabel('OFF — 기존 측정과 독립')
         self.camera_counts = QLabel('전송 0 / 수락 0 / 저장 0 / 거절·실패 0 / 누락 0 / 미확인 0')
         self.camera_counts.setWordWrap(True)
@@ -91,7 +91,12 @@ class CameraLinkMixin:
             return
         try:
             values = tuple(self.pressure_commands.values())
-            self._camera_history.observe(t, values[0], values[1])
+            feedback = getattr(self, '_pressure_feedback_busy', lambda: False)()
+            if feedback:
+                self._camera_history.observe(t, values[0], values[1], semantic=True,
+                                             flow=self._pressure_feedback_direction())
+            else:
+                self._camera_history.observe(t, values[0], values[1])
         except Exception:
             # An optional observer must never interrupt raw recording or pressure control.
             pass

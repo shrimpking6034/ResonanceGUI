@@ -24,6 +24,7 @@ def recompute_event_depths(data, events, signal_source='filtered'):
         except (ValueError,TypeError) as exc:
             item['depth_hz']=np.nan;item['depth_recompute_warning']=str(exc)
         item['depth_signal_source']=str(signal_source)
+        item['depth_metric']='local_depth'
         updated.append(item)
     return updated
 

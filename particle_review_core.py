@@ -230,17 +230,15 @@ def sample_window_stats(t, start_s, end_s):
 
 
 def load_raw(path):
-    metadata = {}
-    with open(path, encoding='utf-8-sig', newline='') as handle:
-        for row in csv.reader(handle):
-            if row and row[0].strip() == '# Metadata' and len(row) >= 3:
-                metadata[row[1]] = ','.join(row[2:])
+    from particle_review_io import read_header
+    metadata, _ = read_header(path)
     d = pd.read_csv(path, comment='#', encoding='utf-8-sig', low_memory=False)
     d.columns = d.columns.str.strip()
     if not {'Time_s', 'Frequency_Hz'} <= set(d.columns):
         raise ValueError('Time_s, Frequency_Hz 열이 필요합니다.')
     for col in d.columns:
-        if col not in ('SessionID', 'FlowDirection', 'SwitchState'):
+        if col not in ('SessionID', 'FlowDirection', 'SwitchState', 'PressureControlMode',
+                       'PressureControlState', 'PressureControlLog'):
             d[col] = pd.to_numeric(d[col], errors='coerce')
     t, f = d.Time_s.to_numpy(), d.Frequency_Hz.to_numpy()
     if len(t) < 20 or not np.all(np.isfinite(t)) or not np.all(np.isfinite(f)):
@@ -251,12 +249,41 @@ def load_raw(path):
 
 
 def pressure_changes(d):
+    # Keep high-rate, multi-hour records from allocating several full-session
+    # two-column temporaries. Include the preceding row at every chunk boundary.
+    if len(d)<=250000:
+        return _pressure_changes_block(d)
+    parts=[]
+    for left in range(0,len(d),250000):
+        block=_pressure_changes_block(d.iloc[max(0,left-1):left+250000])
+        if left:
+            block=block.loc[block.Time_s>=float(d.Time_s.iloc[left])]
+        if len(block):parts.append(block)
+    return (pd.concat(parts,ignore_index=True) if parts else
+            pd.DataFrame(columns=['Time_s','PressureCommand_A_V','PressureCommand_B_V']))
+
+
+def _pressure_changes_block(d):
     cols = ['PressureCommand_A_V', 'PressureCommand_B_V']
     if not all(c in d for c in cols):
         return pd.DataFrame(columns=['Time_s'] + cols)
     x = d[cols].to_numpy()
     ok = np.isfinite(x).all(axis=1)
     indices = np.flatnonzero(ok[1:] & ok[:-1] & np.any(abs(np.diff(x, axis=0)) > 1e-8, axis=1)) + 1
+    if 'PressureControlMode' in d:
+        feedback = d.PressureControlMode.eq('differential_feedback').to_numpy()
+        # A PI correction is not a new flow command. Keep mode/target changes
+        # and explicit transitions; retain legacy voltage behavior elsewhere.
+        changed = np.zeros(len(d), dtype=bool)
+        changed[indices] = True
+        changed[1:] &= ~(feedback[1:] & feedback[:-1])
+        changed[1:] |= feedback[1:] != feedback[:-1]
+        if 'PressureTargetDifferential_kPa' in d:
+            target = pd.to_numeric(d.PressureTargetDifferential_kPa, errors='coerce').to_numpy()
+            changed[1:] |= feedback[1:] & feedback[:-1] & (abs(np.diff(target)) > 1e-8)
+        if 'SwitchEvent' in d:
+            changed |= pd.to_numeric(d.SwitchEvent, errors='coerce').fillna(0).to_numpy() != 0
+        indices = np.flatnonzero(changed)
     return d.iloc[indices][['Time_s'] + cols].reset_index(drop=True)
 
 
@@ -411,21 +438,30 @@ def detect_calibrated(d, settings, thresholds):
                detection_threshold_hz=threshold,diff_sigma_hz=diff_sigma,
                search_depth_hz=float(depth[i]),family='short') for i in peaks]
     events=[]
+    changes = pressure_changes(d).Time_s.to_numpy()
     for h in hits:
         center = h['time_s']
+        # All fits and quality checks have finite support. Avoid O(events * rows)
+        # work, and retain the complete-session pressure history separately.
+        lo, hi = np.searchsorted(t, [center - 1.0, center + 1.0])
+        local = d.iloc[lo:hi]
+        local_t = t[lo:hi]
+        local_f = f[lo:hi]
         hit_threshold=float(h['detection_threshold_hz'])
         # Refine the local-depth peak with the exact timestamp-based
         # baseline used by manual review.
         half=max(.10,h['width_s']/2)
-        offset=t-center
+        offset=local_t-center
         base_mask=(abs(offset)>=half+.04)&(abs(offset)<=half+.04+max(.20,h['width_s']))
-        inside=(abs(offset)<=half)&(t>=settings.analyze_start)&(t<=settings.analyze_end)
+        inside=(abs(offset)<=half)&(local_t>=settings.analyze_start)&(local_t<=settings.analyze_end)
         if sum(base_mask)<6 or not np.any(inside):
             continue
-        r=f-np.polyval(np.polyfit(offset[base_mask], f[base_mask],1),offset)
+        r=local_f-np.polyval(np.polyfit(offset[base_mask], local_f[base_mask],1),offset)
         ids=np.flatnonzero(inside); j=ids[np.argmin(r[ids])]
         try:
-            detail=manual_event(d,float(t[j]))
+            detail=manual_event(local,float(local_t[j]))
+            prev=changes[changes<=local_t[j]]
+            detail['pressure_delay_s']=float(local_t[j]-prev[-1]) if len(prev) else np.nan
         except ValueError:
             continue
         # Require the exact local depth to pass the frozen depth threshold
@@ -433,16 +469,16 @@ def detect_calibrated(d, settings, thresholds):
         if detail['depth_hz'] < hit_threshold:
             continue
         quality_half=max(.25,min(.60,h['width_s']+.15))
-        quality=(t>=t[j]-quality_half)&(t<=t[j]+quality_half)
-        local_jump=float(np.max(np.abs(np.diff(f[quality])))) if np.count_nonzero(quality)>1 else 0.
+        quality=(local_t>=local_t[j]-quality_half)&(local_t<=local_t[j]+quality_half)
+        local_jump=float(np.max(np.abs(np.diff(local_f[quality])))) if np.count_nonzero(quality)>1 else 0.
         jump_limit=max(.25,12*diff_sigma) if np.isfinite(diff_sigma) else .25
         if local_jump>jump_limit:
             continue
         try:
-            interval=characterize_event(d,float(t[j]),h['width_s'],activity_floor_hz=min(hit_threshold,.08))
+            interval=characterize_event(local,float(local_t[j]),h['width_s'],activity_floor_hz=min(hit_threshold,.08))
         except ValueError:
-            interval=dict(time_s=float(t[j]),peak_time_s=float(t[j]),event_start_s=float(t[j]),
-                          event_end_s=float(t[j]),duration_s=0.,selection_source='auto')
+            interval=dict(time_s=float(local_t[j]),peak_time_s=float(local_t[j]),event_start_s=float(local_t[j]),
+                          event_end_s=float(local_t[j]),duration_s=0.,selection_source='auto')
         events.append({**detail, **h, **interval,
                        'depth_hz':detail['depth_hz'], 'local_max_jump_hz':local_jump,
                        'quality':'ok','note':''})

@@ -60,6 +60,20 @@ class FPGARegisterTests(unittest.TestCase):
             if name.startswith("sos_") and not name.endswith("b0"):
                 self.assertEqual(value, 0)
 
+    def test_pi_scale_changes_only_pi_words_and_keeps_default_conversion(self):
+        from dataclasses import replace
+        parameters = self.parameters(loop_order=1)
+        original = user_parameters_to_registers(parameters).as_dict()
+        scaled = user_parameters_to_registers(replace(parameters, pi_gain_scale=1.5)).as_dict()
+        for name in original:
+            if name in ('gain_proportional', 'gain_integral'):
+                self.assertAlmostEqual(scaled[name], 1.5*original[name], delta=1.25)
+            else:
+                self.assertEqual(scaled[name], original[name], name)
+        for invalid in (0, -1, 17, float('nan'), float('inf')):
+            with self.assertRaises(RegisterValueError):
+                user_parameters_to_registers(replace(parameters, pi_gain_scale=invalid))
+
     def test_order_five_coefficients_are_finite_signed_words(self):
         result = user_parameters_to_registers(self.parameters(loop_order=5))
         coefficients = [value for name, value in result.as_dict().items()

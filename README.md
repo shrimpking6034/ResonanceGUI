@@ -54,6 +54,7 @@ C:\Program Files\Zurich Instruments\LabOne\API\C\lib\ziAPI-win64.dll
 | FPGA 전용 GUI 및 시뮬레이터 | `.\.venv\Scripts\python.exe fpga_resonance_gui.py` | — |
 | 기준 잡음 오프라인 분석 | `.\.venv\Scripts\python.exe baseline_offline_gui.py` | `Run_Baseline_Offline.bat` |
 | 입자 신호 검토 | `.\.venv\Scripts\python.exe particle_review_gui.py` | `particle_review.pyw` |
+| 핑퐁 논문용 분석 | `.\.venv\Scripts\python.exe pingpong_review_gui.py` | `Run_PingPong_Review.bat` |
 | 스윕 비교 | `.\.venv\Scripts\python.exe sweep_comparison_gui.py` | `Run_Sweep_Comparison.bat` |
 
 `.bat` 파일은 PATH의 `python`을 사용합니다. 가상환경을 사용하려면 먼저 활성화하거나 위의 명시적 경로 명령을 사용하세요. 장비 없이 FPGA 동작 흐름을 살펴보려면 `fpga_resonance_gui.py`의 `Simulator` 모드를 사용합니다.
@@ -164,6 +165,7 @@ Run these commands from the project directory:
 | Dedicated FPGA GUI and simulator | `.\.venv\Scripts\python.exe fpga_resonance_gui.py` | — |
 | Offline baseline analysis | `.\.venv\Scripts\python.exe baseline_offline_gui.py` | `Run_Baseline_Offline.bat` |
 | Particle signal review | `.\.venv\Scripts\python.exe particle_review_gui.py` | `particle_review.pyw` |
+| Ping-pong figure review | `.\.venv\Scripts\python.exe pingpong_review_gui.py` | `Run_PingPong_Review.bat` |
 | Sweep comparison | `.\.venv\Scripts\python.exe sweep_comparison_gui.py` | `Run_Sweep_Comparison.bat` |
 
 Batch launchers use `python` from PATH. Activate the virtual environment first, or use the explicit commands above. To explore the FPGA workflow without hardware, use `Simulator` mode in `fpga_resonance_gui.py`.
@@ -204,6 +206,50 @@ Match the PC network interface and firewall settings to the measurement setup. T
 - Sweep and analysis tools export CSV, NPZ, JSON, and graph files depending on the feature. Choose the destination through each tool's export controls.
 - GUI state is stored in `.resonance_state/` when running from source.
 - Raw measurement CSV files and folders such as `outputs/` and `diagnostics/` are excluded by `.gitignore`. Back up experimental data separately.
+
+### Offline particle review
+
+Offline Particle Review now shares its detector with the live GUI. Open
+`particle_review.pyw`, select a 4–10 peak mode or the legacy single-dip mode,
+check the particle-free initial blank, and run **빠른 블록 분석**. Detection SG
+settings are separate from the SG comparison tab. **실시간 방식 재생** runs
+the same snapshots at 0.25 s intervals without waiting in wall-clock time;
+it is intended for comparisons. Matching the live sample interval reproduces
+the live detector's maximum 4 kSa/s analysis stream. Unchecking that option
+uses every raw sample. Display downsampling never changes detection input.
+
+Files above 32 MB are imported in chunks into `.particle_review_cache/`
+beside the source CSV. Subsequent opens reuse memory-mapped float64 columns
+and dictionary-encoded text. The original CSV is never modified. A change
+to its path, size, modification time or header fingerprint invalidates reuse.
+The first import still parses the full CSV and requires additional disk space.
+Loading and analysis support cancellation between chunks/blocks. Close the
+review tool before manually removing its cache directory on Windows.
+
+Review CSV/JSON exports retain detector settings, frozen thresholds, metric
+type, confirmation times and processing information. Peak prominence is
+distinct from local baseline depth; existing depth-based mass sensitivity
+is not automatically applied to prominence. Live raw exports now record
+detector settings, calibration history and analysis endpoints. Old recordings
+without those settings cannot guarantee exact reconstruction of historical
+live decisions. Exact plateaus and missing samples are reported as quality
+information, without silently removing data or changing thresholds.
+
+Multi-peak integration intervals include the outside flanks of the first and
+last dip. Their extent is estimated from the measured outer half-prominence
+widths (approximately three Gaussian sigma), bounded by the peak spacing.
+`first_peak_time_s` / `last_peak_time_s` retain the dip minima for duplicate
+and live acceptance checks; `event_start_s` / `event_end_s` describe the full
+integration interval. This change updates duration without moving the
+representative peak or detection confirmation time. Reanalyze older automatic
+results to obtain the new bounds; saved manual selections remain unchanged.
+
+To benchmark full files and compare their first 120 seconds against replay:
+
+```powershell
+python benchmark_particle_review.py PS400um_pingpong --last 5
+python -m unittest test_particle_detection_shared test_live_particle_mode7 test_live_performance
+```
 
 ### Source layout and validation
 

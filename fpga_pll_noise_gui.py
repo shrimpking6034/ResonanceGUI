@@ -89,6 +89,9 @@ class PLLNoiseSweepMixin:
         self.noise_plan.setText(f'예정 {count}회 · 대기+기록 최소 {minimum/60:.1f}분 + 공진·PLL 검증 시간')
 
     def start_pll_noise_sweep(self,checked=False,*,directory=None):
+        if self._pressure_feedback_busy():
+            QMessageBox.warning(self, "차압 자동 유지", "차압 자동 유지를 해제한 뒤 PLL Noise 실험을 시작하세요.")
+            return
         try:
             if self.fpga is None: raise ValueError('FPGA 연결이 필요합니다.')
             if self._auto_busy() or self.pingpong_active or self.baseline_active:
@@ -104,7 +107,8 @@ class PLLNoiseSweepMixin:
                 warmup_s=self.noise_warmup.value(),record_s=self.noise_duration.value(),repeats=self.noise_repeats.value(),
                 randomize=self.noise_random.isChecked(),seed=self.noise_seed.value(),agc=self.noise_agc.isChecked(),
                 blank=self.noise_blank.isChecked(),low_hz=low,high_hz=high,peak_half_width=self.fpga_peak_width_spin.value(),
-                delay_strategy=self.noise_strategy.currentData())
+                delay_strategy=self.noise_strategy.currentData(),
+                validation_settings=self._validation_settings().to_dict())
             settings.validate(parameters)
             if directory is None:
                 parent=QFileDialog.getExistingDirectory(self,'PLL Noise 저장 위치',str(Path.cwd()))
@@ -123,6 +127,7 @@ class PLLNoiseSweepMixin:
             self.noise_path.setText(str(directory));self._fill_noise_table(worker.runs)
             for plot in (self.noise_std_plot,self.noise_psd_plot,self.noise_allan_plot): plot.clear()
             worker.progress.connect(self.noise_status.setText)
+            worker.diagnostic.connect(self._show_validation_diagnostic)
             worker.run_done.connect(self._noise_run_done)
             worker.finished.connect(self._noise_finished)
             self._lock_auto_controls(True);self.auto_stop_btn.setEnabled(False);self.noise_stop.setEnabled(True)
@@ -181,6 +186,7 @@ class PLLNoiseSweepMixin:
         if not directory: return
         try:
             experiment=self._draw_noise_results(directory);s=experiment['settings']
+            self._restore_validation_settings(s.get('validation_settings',{}))
             self.noise_directory=Path(directory)
             self.noise_drives.setText(', '.join(str(v) for v in s['drives']))
             self.noise_agc.setChecked(s['agc']);self.noise_blank.setChecked(s['blank'])

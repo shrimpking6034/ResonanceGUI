@@ -112,6 +112,29 @@ class MitSignalTests(unittest.TestCase):
         self.assertGreater(result['summary'].iloc[0].antinode_count,5)
         self.assertEqual(result['summary'].iloc[0].status,'antinode_count')
 
+    def test_mode7_filters_only_weak_extra_peaks_off_the_antinode_spacing(self):
+        t = np.arange(0., 10., .001)
+        antinode_times = 5. + .06 * np.arange(-3, 4)
+        baseline = 100. + .003 * np.sin(2 * np.pi * 83 * t)
+        for extra_time, extra_height, expected_count in (
+                (5.03, .16, 7), (5.216, .16, 7), (5.24, .16, 8), (5.24, .95, 8)):
+            with self.subTest(extra_time=extra_time, extra_height=extra_height):
+                frequency = baseline.copy()
+                for peak_time in antinode_times:
+                    frequency -= np.exp(-.5 * ((t - peak_time) / .007)**2)
+                frequency -= extra_height * np.exp(-.5 * ((t - extra_time) / .004)**2)
+                event = dict(time_s=5., event_start_s=4.795, event_end_s=max(5.205, extra_time + .012))
+                data = pd.DataFrame(dict(Time_s=t, Frequency_Hz=frequency))
+                result = analyze_mit_signal(data, [event], sg_window=11, compute_noise=False)
+                row = result['summary'].iloc[0]
+                self.assertEqual(row.antinode_count, expected_count)
+                self.assertEqual(row.rejected_weak_peak_count, 8 - expected_count)
+                if expected_count == 7:
+                    self.assertEqual(row.status, 'ok')
+                    np.testing.assert_allclose(result['antinodes'].time_s, antinode_times, atol=.002)
+                else:
+                    self.assertEqual(row.status, 'antinode_count')
+
     def test_invalid_quadratic_vertex_is_rejected(self):
         t=np.linspace(-1,1,101)
         with self.assertRaises(ValueError):_quadratic_extremum(t,t*t,50,10,'up')
@@ -139,7 +162,7 @@ class MitSignalTests(unittest.TestCase):
     def test_gui_sensitivity_and_changed_settings_invalidate_results(self):
         import os
         os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
-        from PyQt5 import QtWidgets
+        from PyQt5 import QtTest, QtWidgets
         from unittest.mock import patch
         from particle_review_gui import ReviewWindow
         from particle_review_core import manual_event
@@ -154,7 +177,15 @@ class MitSignalTests(unittest.TestCase):
                 event=manual_event(window.data,10.);event.update(events[1]);window.events=[event]
                 window.refresh_table();window.table.selectRow(0)
                 window.mode_number.setValue(7);window.savgol_panel.window.setValue(27)
-                window.calculate_mit_signal()
+                with patch('particle_review_mit_signal.savgol_frequency', side_effect=AssertionError('SG recomputed')):
+                    window.savgol_panel.mit_btn.click()
+                    for _ in range(200):
+                        if window.mit_signal_worker is None:
+                            break
+                        QtTest.QTest.qWait(10)
+                self.assertIsNone(window.mit_signal_worker)
+                self.assertTrue(window.savgol_panel.mit_btn.isEnabled())
+                self.assertIsNotNone(window.mit_signal_panel.analysis)
                 with patch.object(QtWidgets.QDialog,'exec_',return_value=0):window.compare_mit_sensitivity()
                 self.assertEqual(errors,[])
                 self.assertEqual(len(window.mit_signal_panel.analysis['sensitivity']),5)

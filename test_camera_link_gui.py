@@ -48,18 +48,18 @@ class CameraGUIRegressionTests(unittest.TestCase):
             ctor.assert_not_called()
         self.assertFalse(self.w.camera_enabled.isChecked())
 
-    def test_recording_and_pingpong_path_unchanged_when_camera_disconnected(self):
+    def test_recording_continues_while_armed_and_camera_disconnected(self):
         self.enable_fake()
         self.w.plotter_actual_rate_hz = 100
         self.w._schedule_live_particle_analysis = MagicMock()
         self.w._refresh_plotter_ui = MagicMock()
-        self.w.pingpong_active = True
-        self.w._pingpong_step = MagicMock()
+        self.w.start_pingpong()
+        self.assertTrue(self.w.pingpong_active)
         self.w.on_plotter_batch([(1., 0., 0., 39000., 0., 0., 0.)])
-        self.w._pingpong_step.assert_called_once_with(1., 39000.)
         self.assertEqual(self.w.received_sample_count, 1)
         self.assertEqual(self.w.analysis_f, [39000.])
-        self.w.pingpong_active = False
+        self.assertEqual(self.w.log_switch_state, ['armed'])
+        self.assertEqual(self.w.log_flow_direction, ['None'])
 
     def test_live_event_once_and_uses_historical_direction(self):
         fake = self.enable_fake()

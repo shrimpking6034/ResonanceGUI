@@ -1,2 +1,0 @@
-﻿drive,delay_strategy,complete,failed,detrended_std_hz_mean,detrended_std_hz_std,drift_hz_per_s_mean,drift_hz_per_s_std,allan_hz_mean,allan_hz_std,q_mean,q_std
-0.6,error_zero,1,0,0.10732910145997185,,-0.018632236428777697,,0.014616740339555293,,93.30441143378272,

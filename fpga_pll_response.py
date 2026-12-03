@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import csv
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -30,6 +30,12 @@ class PLLStepResponse:
     drift_hz_per_s: float = 0.0
     samples_per_tau: float = 0.0
     tau_standard_error_s: float = float("nan")
+    fit_window_s: float = float("nan")
+    comparison_bandwidth_hz: float = float("nan")
+    window_bandwidth_spread_fraction: float = float("nan")
+    full_record_raw_overshoot_percent: float = float("nan")
+    overshoot_bin_s: float = 0.0
+    analysis_method: str = "full-record first-order fit; raw-sample peak"
 
 
 def _mad_sigma(values: np.ndarray) -> float:
@@ -38,7 +44,8 @@ def _mad_sigma(values: np.ndarray) -> float:
 
 
 def analyze_step_response(time_s, frequency_hz, *, step_time_s: float,
-                          restore_time_s: float, delay_step_turns: float) -> PLLStepResponse:
+                          restore_time_s: float, delay_step_turns: float,
+                          fit_window_s=None, transient_overshoot=False) -> PLLStepResponse:
     """Fit a delayed first-order response to a bounded PLL delay step."""
     t = np.asarray(time_s, dtype=float)
     y = np.asarray(frequency_hz, dtype=float)
@@ -55,6 +62,11 @@ def analyze_step_response(time_s, frequency_hz, *, step_time_s: float,
     step_mask = (t >= step_time_s) & (t < restore_time_s)
     ts = t[step_mask] - step_time_s
     ys = y[step_mask]
+    if fit_window_s is not None:
+        if not np.isfinite(fit_window_s) or fit_window_s <= 0:
+            raise ValueError("Invalid step fit window")
+        keep = ts < fit_window_s
+        ts, ys = ts[keep], ys[keep]
     if len(pre) < 10 or len(ys) < 20:
         raise ValueError("step 전후 측정 샘플이 부족합니다.")
     pre_tail = pre[max(0, len(pre) // 2):]
@@ -97,7 +109,20 @@ def analyze_step_response(time_s, frequency_hz, *, step_time_s: float,
     r_squared = float(1.0 - residual_power / max(signal_power, np.finfo(float).tiny))
     direction = 1.0 if amplitude >= 0 else -1.0
     normalized = direction * (ys - base_fit - drift*ts) / max(abs(amplitude), np.finfo(float).tiny)
-    overshoot = max(0.0, float((np.max(normalized) - 1.0) * 100.0))
+    raw_overshoot = max(0.0, float((np.max(normalized) - 1.0) * 100.0))
+    overshoot = raw_overshoot
+    bin_samples = 1
+    if transient_overshoot:
+        # A late isolated extreme is not evidence of transient ringing. Keep
+        # raw peaks as diagnostics; resolve overshoot in <=tau/10 time bins
+        # during the first six time constants. These are not independent
+        # statistical observations or a confidence interval.
+        bin_samples = max(1, int(min(.002, tau / 10) / dt))
+        early = normalized[ts <= dead + 6*tau]
+        blocks = len(early) // bin_samples
+        if blocks:
+            medians = np.median(early[:blocks*bin_samples].reshape(blocks, bin_samples), axis=1)
+            overshoot = max(0.0, float((np.max(medians) - 1.0) * 100.0))
     bandwidth = float(1.0 / (2.0 * np.pi * tau))
     reasons = []
     tau_se = float("nan")
@@ -112,7 +137,9 @@ def analyze_step_response(time_s, frequency_hz, *, step_time_s: float,
         reasons.append("시상수 추정 불확실성이 50%를 넘습니다.")
     if not result.success:
         reasons.append("응답 fitting이 수렴하지 않았습니다.")
-    steady_uncertainty = noise_sigma / np.sqrt(max(1, len(steady)))
+    # Adjacent FPGA samples can be strongly correlated. The transient
+    # assessment uses the measured baseline spread without a sqrt(N) claim.
+    steady_uncertainty = noise_sigma if transient_overshoot else noise_sigma / np.sqrt(max(1, len(steady)))
     if abs(amplitude) <= max(0.01, 6.0 * steady_uncertainty):
         reasons.append("delay step에 대한 주파수 변화가 baseline noise와 구별되지 않습니다.")
     if not np.isfinite(r_squared) or r_squared < 0.80:
@@ -131,7 +158,58 @@ def analyze_step_response(time_s, frequency_hz, *, step_time_s: float,
         noise_sigma_hz=noise_sigma, r_squared=r_squared,
         accepted=not reasons, reasons=tuple(reasons),
         drift_hz_per_s=drift, samples_per_tau=tau/dt, tau_standard_error_s=tau_se,
+        fit_window_s=float(ts[-1]), full_record_raw_overshoot_percent=raw_overshoot,
+        overshoot_bin_s=bin_samples*dt if transient_overshoot else 0.0,
+        analysis_method=("transient first-order fit; early time-bin median peak" if transient_overshoot else
+                         "full-record first-order fit; raw-sample peak"),
     )
+
+
+def analyze_fpga_step_response(time_s, frequency_hz, *, step_time_s,
+                               restore_time_s, delay_step_turns):
+    """Check an early transient against a longer window, retaining full data.
+
+    A full-record fit seeds the window only. Window disagreement rejects the
+    result instead of silently selecting the most favorable bandwidth.
+    This measures phase-reference-to-frequency response, not the transfer
+    function from an actual resonance-frequency disturbance.
+    """
+    args = dict(step_time_s=step_time_s, restore_time_s=restore_time_s,
+                delay_step_turns=delay_step_turns)
+    full = analyze_step_response(time_s, frequency_hz, **args)
+    duration = restore_time_s-step_time_s
+    window = min(duration, max(.4, full.dead_time_s + 8*full.tau_s))
+    short = analyze_step_response(time_s, frequency_hz, **args,
+                                 fit_window_s=window, transient_overshoot=True)
+    longer = analyze_step_response(time_s, frequency_hz, **args,
+                                  fit_window_s=min(duration, 1.5*window), transient_overshoot=True)
+    spread = abs(short.bandwidth_hz-longer.bandwidth_hz)/min(short.bandwidth_hz,longer.bandwidth_hz)
+    reasons = list(short.reasons)
+    if not longer.accepted:
+        reasons.append("Longer fit window failed: " + "; ".join(longer.reasons))
+    if spread > .25:
+        reasons.append(f"Fit-window bandwidth disagreement: {spread:.1%} exceeds 25%.")
+    if duration < short.dead_time_s+6*short.tau_s:
+        reasons.append("Step duration is too short to verify the transient tail.")
+    return replace(short, accepted=not reasons, reasons=tuple(reasons),
+                   comparison_bandwidth_hz=longer.bandwidth_hz,
+                   window_bandwidth_spread_fraction=spread,
+                   full_record_raw_overshoot_percent=full.full_record_raw_overshoot_percent)
+
+
+def step_response_assessment(response, recovery, target_hz):
+    """Separate model adequacy, two-direction agreement and target accuracy."""
+    if not np.isfinite(target_hz) or target_hz <= 0:
+        raise ValueError("Target bandwidth must be finite and positive")
+    ratio = response.bandwidth_hz / target_hz
+    reverse_ratio = recovery.bandwidth_hz / target_hz
+    agreement = max(response.bandwidth_hz,recovery.bandwidth_hz)/min(response.bandwidth_hz,recovery.bandwidth_hz)
+    valid = bool(response.accepted and recovery.accepted and agreement <= 1.5)
+    return dict(model_accepted=valid, target_ratio=ratio,
+                recovery_target_ratio=reverse_ratio, direction_ratio=agreement,
+                target_bandwidth_met=bool(valid and .75 <= ratio <= 1.25 and .75 <= reverse_ratio <= 1.25),
+                target_tolerance_fraction=.25,
+                response_scope="phase-reference-to-frequency; resonance-disturbance response unverified")
 
 
 def save_step_response(directory, time_s, frequency_hz, segment, result,
@@ -165,6 +243,8 @@ def save_step_response(directory, time_s, frequency_hz, segment, result,
     step_time = float((metadata or {}).get("step_time_s", 0.0))
     restore_time = float((metadata or {}).get("restore_time_s", t[-1]))
     fit_mask = (t >= step_time) & (t < restore_time)
+    if np.isfinite(result.fit_window_s):
+        fit_mask &= t <= step_time+result.fit_window_s
     tf = t[fit_mask]
     if len(tf):
         elapsed = np.maximum(0.0, tf - step_time - result.dead_time_s)
@@ -174,6 +254,9 @@ def save_step_response(directory, time_s, frequency_hz, segment, result,
     ax.axvline(step_time, color="#d47b00", ls="--", lw=1,
                label="Phase setpoint step" if backend == "HF2LI" else "Delay step")
     ax.axvline(restore_time, color="#555", ls="--", lw=1, label="Restore")
+    if np.isfinite(result.fit_window_s) and step_time+result.fit_window_s < restore_time-.01:
+        ax.axvspan(step_time+result.fit_window_s, restore_time,
+                   color="#777", alpha=.08, label="Outside primary fit window")
     ax.set_xlabel("Time (s)")
     ax.set_ylabel("PLL frequency (Hz)")
     ax.set_title(

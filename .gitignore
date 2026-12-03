@@ -1,40 +1,34 @@
-# Python
-__pycache__/
-*.py[cod]
+# Ignore everything except the project files listed below.
+*
+
+# Application code, launchers and installation instructions.
+!/.gitignore
+!/README.md
+!/*.py
+!/*.pyw
+!/*.bat
+!/.env.example
+!/pyproject.toml
+!/requirements*.txt
+
+# Keep scripts in these directories alongside locally generated results.
+!/analysis/
+!/analysis/**/
+!/analysis/**/*.py
+!/analysis_outputs/
+!/analysis_outputs/**/
+!/analysis_outputs/**/*.py
+!/diagnostics/
+!/diagnostics/**/
+!/diagnostics/**/*.py
+
+# Inputs required by the automated tests.
+!/testdata/
+!/testdata/mode7_outer_flanks.csv
+!/testdata/mode7_outer_flanks.json
+!/testdata/pll_stability_replays.json
+
+# Keep local dependencies out of the source directories as well.
 .venv/
 venv/
-
-# 비밀 설정
-.env
-.env.*
-!.env.example
-
-# 빌드 결과
-.build/
-.dist/
-build/
-dist/
-*.exe
-*.pkg
-
-# 임시 파일
-.resonance_state/
-.codex_tmp/
-.chart-data-*/
-tmp/
-outputs/
-diagnostics/
-
-# 실험 및 측정 데이터
-Noise Data/
-기본연구/
-챔버/
-Particle_data/
-raw_*.csv
-events_*.csv
-integration_*.json
-fpga_*.csv
-
-# Particle review generated exports
-particle_graphs_*/
-raw_*_review.json
+node_modules/

@@ -21,7 +21,12 @@ def window_samples_for_ms(time_s, window_ms, polyorder=4):
     intervals = intervals[np.isfinite(intervals) & (intervals > 0)]
     if not len(intervals) or not np.isfinite(window_ms) or window_ms <= 0:
         raise ValueError("SG window 변환에 유효한 시간 간격과 ms 값이 필요합니다.")
-    samples = max(1, int(round(float(window_ms) / (1000 * float(np.median(intervals))))))
+    return window_samples_for_rate(1.0 / float(np.median(intervals)),window_ms,polyorder)
+
+
+def window_samples_for_rate(rate_hz,window_ms,polyorder=4):
+    """Shared duration conversion for the review panel and both detectors."""
+    samples = max(1, int(round(float(window_ms) * float(rate_hz) / 1000)))
     # Choose the nearest odd count; for an even count prefer the longer window.
     samples += (samples % 2 == 0)
     minimum = max(3, int(polyorder) + 1)

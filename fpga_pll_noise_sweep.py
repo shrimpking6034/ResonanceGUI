@@ -1,5 +1,5 @@
 """Exclusive FPGA Drive/PLL-noise experiments; no GUI or hardware on import."""
-from dataclasses import dataclass, asdict, replace
+from dataclasses import dataclass, asdict, replace, field
 from datetime import datetime, timezone
 from pathlib import Path
 import csv
@@ -14,6 +14,7 @@ from fpga_auto_sweep import write_json
 from fpga_initial_resonance import InitialResonanceWorker
 from fpga_pll_refinement import ClosedLoopDelayWorker
 from fpga_registers import pll_update_rate_hz
+from pll_validation import PLLValidationSettings
 
 
 @dataclass(frozen=True)
@@ -30,9 +31,11 @@ class PLLNoiseSettings:
     high_hz: float = 50000.
     peak_half_width: float = 1/128
     delay_strategy: str = 'error_zero'
+    validation_settings: dict = field(default_factory=dict)
 
     def validate(self, parameters):
         parameters.validate()
+        PLLValidationSettings(**self.validation_settings).validate()
         if self.delay_strategy not in ('error_zero','optimized_peak'):
             raise ValueError('Invalid PLL noise delay strategy')
         if (not 1<=len(self.drives)<=30 or len(set(self.drives))!=len(self.drives) or
@@ -123,6 +126,7 @@ def group_noise_runs(runs):
 
 class PLLNoiseSweepWorker(QThread):
     progress=pyqtSignal(str)
+    diagnostic=pyqtSignal(object)
     run_done=pyqtSignal(object)
     def __init__(self,controller,parameters,settings,directory,*,context=None):
         super().__init__()
@@ -172,6 +176,7 @@ class PLLNoiseSweepWorker(QThread):
         worker.completed.connect(results.append,Qt.DirectConnection)
         worker.failed.connect(errors.append,Qt.DirectConnection)
         if hasattr(worker,'progress'): worker.progress.connect(self.progress.emit,Qt.DirectConnection)
+        if hasattr(worker,'diagnostic'): worker.diagnostic.connect(self.diagnostic.emit,Qt.DirectConnection)
         self.active_child=worker
         try:
             self._check();worker.run();self._check()
@@ -211,7 +216,8 @@ class PLLNoiseSweepWorker(QThread):
         if self.settings.delay_strategy=='optimized_peak':
             row['stage']='amplitude_peak'
             peak=self._stage(ClosedLoopDelayWorker(self.controller,
-                half_width=self.settings.peak_half_width,directory=folder/'diagnostics'))
+                half_width=self.settings.peak_half_width,directory=folder/'diagnostics',
+                validation_settings=PLLValidationSettings(**self.settings.validation_settings)))
             row['amplitude_peak_confirmed']=True
         p=self.controller.last_parameters
         if p is None or not p.mode.run or p.mode.run_nco_at_fixed_frequency:

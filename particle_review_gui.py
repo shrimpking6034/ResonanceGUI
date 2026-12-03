@@ -2,6 +2,9 @@
 import sys
 import json
 import re
+import ast
+import time
+from dataclasses import asdict
 from datetime import datetime, timedelta
 from copy import deepcopy
 from pathlib import Path
@@ -22,6 +25,8 @@ from particle_review_savgol_gui import SavgolPanel
 from particle_review_mit_signal import analyze_mit_signal, compare_mit_signal_settings
 from particle_review_mit_signal_gui import MitSignalPanel
 from particle_review_core import sample_window_stats
+from particle_detection import DetectionOptions, detect_offline, AnalysisCancelled
+from particle_review_io import load_review_csv
 
 
 class OverviewTimeAxis(pg.AxisItem):
@@ -67,16 +72,83 @@ def local_measurement_start(metadata):
         return None
 
 
+def overview_trace(t,f,budget=6000):
+    """Bound display size, preserving raw extrema and their timestamps per bin."""
+    if len(t)<=budget:return t,f
+    size=int(np.ceil(len(t)/max(1,budget//2)))
+    count=len(t)//size
+    blocks=f[:count*size].reshape(count,size)
+    starts=np.arange(count)*size
+    lows=starts+np.argmin(blocks,axis=1);highs=starts+np.argmax(blocks,axis=1)
+    bad=np.flatnonzero(~np.isfinite(f[lows])|~np.isfinite(f[highs]))
+    invalid_indices=lows[bad].copy()
+    for row in bad:
+        valid=np.flatnonzero(np.isfinite(blocks[row]))
+        if len(valid):
+            lows[row]=starts[row]+valid[np.argmin(blocks[row,valid])]
+            highs[row]=starts[row]+valid[np.argmax(blocks[row,valid])]
+    indices=np.r_[lows,highs,invalid_indices,len(t)-1]
+    if count*size<len(t):
+        tail=f[count*size:];indices=np.r_[indices,count*size+np.argmin(tail),count*size+np.argmax(tail)]
+    indices=np.unique(indices)
+    values=f[indices].copy();values[~np.isfinite(values)]=np.nan
+    return t[indices],values
+
+
 class Worker(QtCore.QThread):
     done = QtCore.pyqtSignal(object, object)
     failed = QtCore.pyqtSignal(str)
+    progress = QtCore.pyqtSignal(int)
+    report_ready = QtCore.pyqtSignal(object)
+    cancelled = QtCore.pyqtSignal()
 
-    def __init__(self, data, settings):
-        super().__init__(); self.data=data; self.settings=settings
+    def __init__(self, data, settings, options=None):
+        super().__init__(); self.data=data; self.settings=settings; self.options=options
 
     def run(self):
-        try: self.done.emit(*detect(self.data, self.settings))
+        try:
+            started=time.perf_counter()
+            events,thresholds,report=detect_offline(self.data,self.settings,self.options,
+                progress=self.progress.emit,cancelled=self.isInterruptionRequested)
+            report['elapsed_s']=time.perf_counter()-started
+            self.report_ready.emit(report)
+            self.done.emit(events,thresholds)
+        except AnalysisCancelled:self.cancelled.emit()
         except Exception as exc: self.failed.emit(str(exc))
+
+
+class LoadWorker(QtCore.QThread):
+    done=QtCore.pyqtSignal(object,object)
+    progress=QtCore.pyqtSignal(int)
+    failed=QtCore.pyqtSignal(str)
+    cancelled=QtCore.pyqtSignal()
+
+    def __init__(self,path):
+        super().__init__(); self.path=path
+
+    def run(self):
+        try:
+            self.done.emit(*load_review_csv(self.path,progress=self.progress.emit,
+                                           cancelled=self.isInterruptionRequested))
+        except AnalysisCancelled:self.cancelled.emit()
+        except Exception as exc:self.failed.emit(str(exc))
+
+
+class MitSignalWorker(QtCore.QThread):
+    done = QtCore.pyqtSignal(object)
+    failed = QtCore.pyqtSignal(str)
+
+    def __init__(self, data, events, options, parent=None):
+        super().__init__(parent)
+        self.data = data
+        self.events = deepcopy(events)
+        self.options = options
+
+    def run(self):
+        try:
+            self.done.emit(analyze_mit_signal(self.data, self.events, **self.options))
+        except Exception as exc:
+            self.failed.emit(str(exc))
 
 
 class FigureExportWorker(QtCore.QThread):
@@ -104,6 +176,9 @@ class ReviewWindow(QtWidgets.QMainWindow):
         self.resize(1550, 1000)
         self.data=None; self.path=None; self.events=[]; self.thresholds=[]; self.worker=None
         self.metadata={}; self.last_settings=None; self._editing=False
+        self.load_worker=None; self.detection_report={}; self.last_detection_options=None
+        self.mit_signal_worker = None
+        self.mit_signal_revision = 0
         self.property_calibration=None
         config_root=Path(QtCore.QStandardPaths.writableLocation(QtCore.QStandardPaths.GenericConfigLocation))
         default_store=config_root/'ResonanceGUI'/'OfflineParticleReview'/'mass_sensitivity.json'
@@ -156,6 +231,18 @@ class ReviewWindow(QtWidgets.QMainWindow):
         ll=QtWidgets.QVBoxLayout(left); ll.setSizeConstraint(QtWidgets.QLayout.SetMinAndMaxSize)
         self.left_scroll.setWidget(left); split.addWidget(self.left_scroll)
         controls=QtWidgets.QGroupBox('탐색 설정 (원본은 평균 처리하지 않음)'); form=QtWidgets.QFormLayout(controls); ll.addWidget(controls)
+        self.detector_profile=QtWidgets.QComboBox()
+        for count in range(4,11):self.detector_profile.addItem(f'{count}차 모드 · {count}피크',f'mode{count}')
+        self.detector_profile.addItem('단일 딥 · 기존 방식','short')
+        self.detector_profile.setCurrentIndex(self.detector_profile.findData('mode7'))
+        form.addRow('검출 방식 (실시간과 공통)',self.detector_profile)
+        self.blank_seconds=self.spin(8,1,600); form.addRow('초기 blank 길이 (s)',self.blank_seconds)
+        self.detection_sg=QtWidgets.QCheckBox('검출에도 SG 적용'); form.addRow(self.detection_sg)
+        self.detection_sg_ms=self.spin(10,.1,500); self.detection_sg_order=QtWidgets.QSpinBox(); self.detection_sg_order.setRange(1,8); self.detection_sg_order.setValue(4)
+        form.addRow('검출 SG window (ms)',self.detection_sg_ms);form.addRow('검출 SG 차수',self.detection_sg_order)
+        self.processing_mode=QtWidgets.QComboBox();self.processing_mode.addItem('빠른 블록 분석','fast');self.processing_mode.addItem('고정 설정 실시간 재생 · 0.25 s','replay')
+        form.addRow('처리 방식',self.processing_mode)
+        self.match_live_samples=QtWidgets.QCheckBox('실시간과 같은 검출 표본 간격 (최대 4 kSa/s)');self.match_live_samples.setChecked(True);form.addRow(self.match_live_samples)
         self.widths=QtWidgets.QLineEdit('0.03, 0.05, 0.10, 0.20'); form.addRow('short 탐색 폭 (s, ≤0.20)',self.widths)
         self.ref_start=self.spin(1); self.ref_end=self.spin(6)
         self.start=self.spin(0); self.end=self.spin(1000)
@@ -163,14 +250,17 @@ class ReviewWindow(QtWidgets.QMainWindow):
         form.addRow('분석 시작 (s)',self.start); form.addRow('분석 끝 (s)',self.end)
         self.floor=self.spin(.15,0,1000); self.sigma=self.spin(6,.1,100); self.merge=self.spin(.3,.02,10)
         form.addRow('최소 깊이 (Hz)',self.floor); form.addRow('blank 깊이 잡음 배수',self.sigma); form.addRow('short 후보 합치기 (s)',self.merge)
-        self.run_btn=QtWidgets.QPushButton('short 깊이 기준 분석'); self.run_btn.clicked.connect(self.analyze); form.addRow(self.run_btn)
+        self.floor_label=form.labelForField(self.floor);self.sigma_label=form.labelForField(self.sigma)
+        self.run_btn=QtWidgets.QPushButton('선택한 방식으로 입자 분석'); self.run_btn.clicked.connect(self.analyze); form.addRow(self.run_btn)
+        self.analysis_progress=QtWidgets.QProgressBar();self.analysis_progress.setRange(0,100);form.addRow(self.analysis_progress)
+        self.cancel_analysis_btn=QtWidgets.QPushButton('불러오기 / 분석 중단');self.cancel_analysis_btn.setEnabled(False);self.cancel_analysis_btn.clicked.connect(self.cancel_analysis);form.addRow(self.cancel_analysis_btn)
         self.info=QtWidgets.QLabel(); self.info.setWordWrap(True); ll.addWidget(self.info)
-        note=QtWidgets.QLabel('자동 결과는 입자 확정이 아닌 검토 후보입니다.\nshort(≤0.20 s)만 탐색하며, 국소 2차 배경 대비 원시 주파수 깊이로 판정합니다.\n점수 열은 이전 검토 CSV 호환용이며 새 자동 탐색에서는 비어 있습니다.'); note.setWordWrap(True); ll.addWidget(note)
+        note=QtWidgets.QLabel('자동 결과는 검토 후보입니다. 모드 검출은 실시간과 같은 피크열 판정을 사용합니다.\n모드의 피크 돌출도와 단일 딥의 국소 깊이는 서로 다른 측정량입니다.\n초기 blank에는 입자가 없어야 합니다. 그래프 표시 축약은 검출 표본에 영향을 주지 않습니다.'); note.setWordWrap(True); ll.addWidget(note)
         tabs=QtWidgets.QTabWidget(); tabs.setMinimumHeight(230); ll.addWidget(tabs)
-        self.table=QtWidgets.QTableWidget(0,15)
+        self.table=QtWidgets.QTableWidget(0,18)
         self.table.setMinimumHeight(200)
         self.table.setHorizontalHeaderLabels(['대표시각(s)','깊이(Hz)','탐색폭(s)','이전점수(호환)','압력후(s)','종류','검토','메모','시작(s)','끝(s)','실제구간(s)',
-                                              '왕복쌍','방향','쌍평균(Hz)','쌍완료'])
+                                              '왕복쌍','방향','쌍평균(Hz)','쌍완료','측정량','피크수','확정시각(s)'])
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
         self.table.itemSelectionChanged.connect(self.select_event)
@@ -226,7 +316,8 @@ class ReviewWindow(QtWidgets.QMainWindow):
         self.savgol_panel=SavgolPanel(self); self.right_tabs.addTab(self.savgol_panel,'Savitzky–Golay 비교')
         self.mit_signal_panel=MitSignalPanel(self); self.right_tabs.addTab(self.mit_signal_panel,'MIT 피크 분석')
         self.savgol_panel.noiseRequested.connect(self.calculate_sg_context_noise)
-        self.savgol_panel.mitRequested.connect(self.calculate_mit_signal)
+        self.savgol_panel.mitRequested.connect(self.start_mit_signal_analysis)
+        self.mit_signal_panel.invalidated.connect(self._revise_mit_signal_inputs)
         self.savgol_panel.propertiesRequested.connect(self.calculate_sg_particle_properties)
         self.noise_window.valueChanged.connect(self.noise_panel.invalidate)
         self.noise_guard.valueChanged.connect(self.noise_panel.invalidate)
@@ -292,6 +383,63 @@ class ReviewWindow(QtWidgets.QMainWindow):
         split.setSizes([610,940]); self.statusBar().showMessage('장비 연결 없이 CSV만 분석합니다.')
         self.load_saved_sensitivities()
         self.update_property_summary()
+        self.detector_profile.currentIndexChanged.connect(self.update_detection_controls)
+        self.blank_seconds.valueChanged.connect(self.update_blank_reference)
+        self.detection_sg.toggled.connect(self.update_detection_controls)
+        self.update_detection_controls()
+        self.overview.sigXRangeChanged.connect(self.refresh_overview_trace)
+
+    def refresh_overview_trace(self,*_):
+        if self.data is None or not hasattr(self,'overview_curve'):return
+        t=self.data.Time_s.to_numpy();f=self.data.Frequency_Hz.to_numpy()
+        lo,hi=self.overview.viewRange()[0];left,right=np.searchsorted(t,[lo,hi])
+        left=max(0,left-1);right=min(len(t),right+1)
+        x,y=overview_trace(t[left:right],f[left:right],max(2000,self.overview.width()*4))
+        self.overview_curve.setData(x,y)
+
+    def update_detection_controls(self,*_):
+        short=self.detector_profile.currentData()=='short'
+        self.widths.setEnabled(short);self.merge.setEnabled(short)
+        self.detection_sg_ms.setEnabled(self.detection_sg.isChecked());self.detection_sg_order.setEnabled(self.detection_sg.isChecked())
+        self.floor_label.setText('최소 깊이 (Hz)' if short else '최소 피크 돌출도 (Hz)')
+        self.sigma_label.setText('blank 깊이 잡음 배수' if short else 'blank 돌출도 잡음 배수')
+        self.table.horizontalHeaderItem(1).setText('검출값(Hz)')
+
+    def update_blank_reference(self,*_):
+        origin=float(self.data.Time_s.iloc[0]) if self.data is not None else 0.
+        self.ref_start.setValue(origin+.60);self.ref_end.setValue(origin+self.blank_seconds.value()-.60)
+
+    def get_detection_options(self):
+        return DetectionOptions(profile=self.detector_profile.currentData(),blank_s=self.blank_seconds.value(),
+            savgol_enabled=self.detection_sg.isChecked(),savgol_window_ms=self.detection_sg_ms.value(),
+            savgol_polyorder=self.detection_sg_order.value(),processing=self.processing_mode.currentData(),
+            sample_stride=0 if self.match_live_samples.isChecked() else 1)
+
+    def restore_detection_options(self,value):
+        if not value:return
+        self.detector_profile.setCurrentIndex(max(0,self.detector_profile.findData(value.get('profile','short'))))
+        self.blank_seconds.setValue(value.get('blank_s',8.))
+        self.detection_sg.setChecked(value.get('savgol_enabled',False))
+        self.detection_sg_ms.setValue(value.get('savgol_window_ms',10.));self.detection_sg_order.setValue(value.get('savgol_polyorder',4))
+        self.processing_mode.setCurrentIndex(max(0,self.processing_mode.findData(value.get('processing','fast'))))
+        self.match_live_samples.setChecked(value.get('sample_stride',0)==0)
+        if 'sigma_multiplier' in value:self.sigma.setValue(value['sigma_multiplier'])
+        if 'floor_hz' in value:self.floor.setValue(value['floor_hz'])
+
+    def cancel_analysis(self):
+        for worker in (self.worker,self.load_worker):
+            if worker is not None and worker.isRunning():worker.requestInterruption()
+        self.statusBar().showMessage('현재 블록을 마친 뒤 중단합니다. 기존 검토 결과는 유지됩니다.')
+
+    def begin_load(self,path):
+        if (self.worker and self.worker.isRunning()) or (self.load_worker and self.load_worker.isRunning()):return
+        self.open_btn.setEnabled(False);self.run_btn.setEnabled(False);self.cancel_analysis_btn.setEnabled(True)
+        self.analysis_progress.setRange(0,0)
+        worker=LoadWorker(path);self.load_worker=worker
+        worker.done.connect(lambda data,metadata:self.accept_loaded_file(path,data,metadata))
+        worker.progress.connect(lambda rows:self.statusBar().showMessage(f'불러오는 중 · {rows:,}표본'))
+        worker.failed.connect(self.error);worker.cancelled.connect(lambda:self.statusBar().showMessage('불러오기를 중단했습니다.'))
+        worker.finished.connect(self.worker_finished);worker.start()
 
     @staticmethod
     def spin(value, low=0, high=1e9):
@@ -303,7 +451,7 @@ class ReviewWindow(QtWidgets.QMainWindow):
     def choose_file(self):
         if self.events and QtWidgets.QMessageBox.question(self,'다른 파일 열기','현재 후보 검토 내용은 저장하지 않으면 사라집니다. 계속할까요?')!=QtWidgets.QMessageBox.Yes:return
         path,_=QtWidgets.QFileDialog.getOpenFileName(self,'원시 CSV 선택','','CSV (*.csv)')
-        if path:self.load_file(path)
+        if path:self.begin_load(path)
 
     def update_overview_time_display(self, checked=False):
         start=local_measurement_start(self.metadata)
@@ -328,9 +476,14 @@ class ReviewWindow(QtWidgets.QMainWindow):
         self.update_overview_time_display()
 
     def load_file(self,path):
-        try:d,metadata=load_raw(path)
+        try:d,metadata=load_review_csv(path)
         except Exception as exc:self.error(str(exc)); return
+        self.accept_loaded_file(path,d,metadata)
+
+    def accept_loaded_file(self,path,d,metadata):
         self.data=d; self.path=Path(path).resolve(); self.metadata=metadata; self.events=[]; self.thresholds=[]; self.last_settings=None; self.property_calibration=None
+        self.changes=pressure_changes(d)
+        self.detection_report={};self.last_detection_options=None
         self.configure_overview_time_display()
         mode_value=None
         for key in ('Measurement_mode_number','Mode_number','Resonance_mode_number'):
@@ -349,21 +502,30 @@ class ReviewWindow(QtWidgets.QMainWindow):
         self.removed_stack.clear(); self.undo_btn.setEnabled(False)
         self.path_label.setText(self.path.name)
         t=d.Time_s.to_numpy(); self.start.setValue(t[0]); self.end.setValue(t[-1])
-        self.ref_start.setValue(t[0]+1); self.ref_end.setValue(min(t[-1]-.6,t[0]+6))
+        self.update_blank_reference()
+        recorded=metadata.get('Particle_detector_settings')
+        if recorded:
+            try:
+                value=json.loads(recorded) if isinstance(recorded,str) else recorded
+                self.restore_detection_options(value)
+            except (ValueError,TypeError):
+                try:self.restore_detection_options(ast.literal_eval(recorded))
+                except (ValueError,TypeError,SyntaxError):pass
         self.overview.clear(); self.overview.addItem(self.region); self.overview.addItem(self.markers)
-        self.overview.plot(t,d.Frequency_Hz.to_numpy(),pen=pg.mkPen('#175aaa',width=1))
-        self.changes=pressure_changes(d)
+        x,y=overview_trace(t,d.Frequency_Hz.to_numpy())
+        self.overview_curve=self.overview.plot(x,y,pen=pg.mkPen('#175aaa',width=1))
         self.overview.setXRange(t[0],t[-1],padding=.01); self.region.setBounds([t[0],t[-1]])
         self.region.setRegion([t[0],min(t[0]+10,t[-1])])
-        self.changes=pressure_changes(d)
         self.pressure_table.setRowCount(len(self.changes))
         for row,values in enumerate(self.changes.to_numpy()):
             for col,value in enumerate(values):self.pressure_table.setItem(row,col,QtWidgets.QTableWidgetItem(f'{value:.4f}'))
-        self.info.setText(f'{len(d):,}표본 / {t[-1]-t[0]:.2f}초 / 중앙 간격 {np.median(np.diff(t))*1000:.3f} ms\n압력 명령 변경 {len(self.changes)}회 (양쪽 정지 포함)\n잡음 기준 구간이 안정적인지 그래프로 확인하세요.')
+        cache='캐시 재사용' if d.attrs.get('import',{}).get('cache_hit') else '원본 읽기'
+        self.info.setText(f'{len(d):,}표본 / {t[-1]-t[0]:.2f}초 · {cache}\n압력 명령 변경 {len(self.changes)}회 (양쪽 정지 포함)\n잡음 기준 구간이 안정적인지 그래프로 확인하세요.')
         self.update_meta(); self.refresh_table(); self.draw_detail()
 
     def get_settings(self):
-        widths=tuple(float(v.strip()) for v in self.widths.text().split(',') if v.strip())
+        widths=(tuple(float(v.strip()) for v in self.widths.text().split(',') if v.strip())
+                if self.detector_profile.currentData()=='short' else (.03,.05,.10,.20))
         if not widths:raise ValueError('탐색 시간 폭을 입력하세요.')
         if any(not np.isfinite(v) or v<=0 or v>.20 for v in widths):raise ValueError('short 전용이므로 탐색 폭은 0초 초과, 0.20초 이하로 입력하세요.')
         return Settings(widths=widths,reference_start=self.ref_start.value(),reference_end=self.ref_end.value(),
@@ -372,24 +534,36 @@ class ReviewWindow(QtWidgets.QMainWindow):
 
     def analyze(self):
         if self.data is None:return
+        if (self.worker and self.worker.isRunning()) or (self.load_worker and self.load_worker.isRunning()):return
         if self.events and QtWidgets.QMessageBox.question(self,'다시 분석','새 분석은 현재 후보 목록과 검토 메모를 교체합니다. 계속할까요?')!=QtWidgets.QMessageBox.Yes:return
         try:settings=self.get_settings()
         except Exception as exc:self.error(str(exc)); return
         self.pending_settings=settings
         self.run_btn.setEnabled(False); self.open_btn.setEnabled(False)
-        self.worker=Worker(self.data,settings); self.worker.done.connect(self.analysis_done); self.worker.failed.connect(self.error)
+        self.pending_detection_options=self.get_detection_options()
+        self.worker=Worker(self.data,settings,self.pending_detection_options); self.worker.done.connect(self.analysis_done); self.worker.failed.connect(self.error)
+        self.worker.report_ready.connect(self.set_detection_report)
+        self.worker.progress.connect(self.analysis_progress.setValue)
+        self.worker.cancelled.connect(lambda:self.statusBar().showMessage('분석을 중단했습니다. 기존 결과는 유지됩니다.'))
+        self.analysis_progress.setRange(0,100);self.analysis_progress.setValue(0);self.cancel_analysis_btn.setEnabled(True)
         self.worker.finished.connect(self.worker_finished); self.worker.start(); self.statusBar().showMessage('분석 중…')
+
+    def set_detection_report(self,report):
+        self.detection_report=report
 
     def worker_finished(self):
         self.run_btn.setEnabled(True); self.open_btn.setEnabled(True)
+        self.cancel_analysis_btn.setEnabled(False);self.analysis_progress.setRange(0,100)
         if self.statusBar().currentMessage()=='분석 중…':self.statusBar().showMessage('분석을 완료하지 못했습니다. 안내 메시지의 설정/데이터 조건을 확인하세요.')
 
     def analysis_done(self,events,thresholds):
         self.events=events; self.thresholds=thresholds; self.last_settings=self.pending_settings
+        self.last_detection_options=asdict(getattr(self,'pending_detection_options',self.get_detection_options()))
         self.removed_stack.clear(); self.undo_btn.setEnabled(False)
         self.refresh_table(); self.update_meta()
-        self.statusBar().showMessage(f'자동 후보 {len(events)}개. 원시 파형을 보고 검토 상태를 지정하세요.')
-        if len(events)>=2 and self.mass_method.currentData()=='sensitivity':
+        self.analysis_progress.setValue(100)
+        self.statusBar().showMessage(f"자동 후보 {len(events)}개 · {self.detection_report.get('elapsed_s',0):.2f}초 · 원시 파형을 보고 검토하세요.")
+        if len(events)>=2 and self.mass_method.currentData()=='sensitivity' and not any(e.get('depth_metric')=='peak_prominence' for e in events):
             self.calculate_particle_properties(automatic=True)
         elif events and self.mass_method.currentData()=='sensitivity':
             self.mass_info.setText('완전한 왕복쌍이 없어 대표 신호를 계산하지 않았습니다. 정방향·역방향 후보가 모두 필요합니다.')
@@ -405,14 +579,16 @@ class ReviewWindow(QtWidgets.QMainWindow):
             values=[e['time_s'],e['depth_hz'],e['width_s'],e['contrast_hz'],e['pressure_delay_s'],e['family'],e['status'],e['note'],
                     e.get('event_start_s',e['time_s']),e.get('event_end_s',e['time_s']),e.get('duration_s',0.),
                     e.get('round_trip_pair',''),{'forward':'정방향','reverse':'역방향'}.get(e.get('direction'),''),
-                    e.get('pair_depth_hz',np.nan),'예' if e.get('pair_complete') else ('아니오' if 'pair_complete' in e else '')]
+                    e.get('pair_depth_hz',np.nan),'예' if e.get('pair_complete') else ('아니오' if 'pair_complete' in e else ''),
+                    '피크 돌출도' if e.get('depth_metric')=='peak_prominence' else '국소 깊이',
+                    e.get('peak_count',''),e.get('confirmed_at_s',np.nan)]
             for col,v in enumerate(values):
                 text=f'{v:.4f}' if isinstance(v,(float,np.floating)) and np.isfinite(v) else ('' if isinstance(v,(float,np.floating)) else str(v))
                 item=QtWidgets.QTableWidgetItem(text)
                 if col not in (6,7):item.setFlags(item.flags() & ~QtCore.Qt.ItemIsEditable)
                 self.table.setItem(row,col,item)
         self.table.resizeColumnsToContents()
-        for col in range(15):self.table.setColumnWidth(col,max(62,self.table.columnWidth(col)))
+        for col in range(self.table.columnCount()):self.table.setColumnWidth(col,max(62,self.table.columnWidth(col)))
         self._editing=False
         if self.data is not None:
             t=self.data.Time_s.to_numpy(); f=self.data.Frequency_Hz.to_numpy()
@@ -448,7 +624,12 @@ class ReviewWindow(QtWidgets.QMainWindow):
 
     def draw_detail(self):
         if self.data is None:return
-        lo,hi=self.region.getRegion(); d=self.data; t=d.Time_s.to_numpy()
+        lo,hi=self.region.getRegion(); full_t=self.data.Time_s.to_numpy()
+        left,right=np.searchsorted(full_t,[lo,hi]);right=min(right+1,len(full_t))
+        # Preserve full fitting support without rebuilding whole-session baselines.
+        center=self.manual_time.value()
+        fit_left,fit_right=np.searchsorted(full_t,[min(lo,center-.60),max(hi,center+.60)])
+        d=self.data.iloc[fit_left:min(fit_right+1,len(full_t))];t=d.Time_s.to_numpy()
         mask=(t>=lo)&(t<=hi)
         for p in self.plots:p.clear()
         self.plots[0].addItem(self.sample_region)
@@ -506,6 +687,7 @@ class ReviewWindow(QtWidgets.QMainWindow):
         event.update(time_s=center,peak_time_s=float(self.data.Time_s.iloc[peak]),
                      event_start_s=float(lo),event_end_s=float(hi),duration_s=float(hi-lo),
                      selection_source='manual',depth_hz=float(-residual[peak]))
+        event['depth_metric']='local_depth';event['depth_signal_source']='raw'
         changes=self.changes.Time_s.to_numpy(); previous=changes[changes<=center]
         event['pressure_delay_s']=float(center-previous[-1]) if len(previous) else np.nan
         self.invalidate_particle_properties()
@@ -585,7 +767,8 @@ class ReviewWindow(QtWidgets.QMainWindow):
 
     def update_meta(self):
         text=json.dumps(self.metadata,ensure_ascii=False,indent=2)
-        if self.thresholds:text+='\n\nshort 깊이 기준 잡음 / 문턱\n'+pd.DataFrame(self.thresholds).to_string(index=False)
+        if self.thresholds:text+='\n\n검출 잡음 / 문턱\n'+pd.DataFrame(self.thresholds).to_string(index=False)
+        if self.detection_report:text+='\n\n검출 처리 기록\n'+json.dumps(self.detection_report,ensure_ascii=False,indent=2)
         if self.property_calibration:text+='\n\n질량 / 밀도 역산\n'+json.dumps(self.property_calibration,ensure_ascii=False,indent=2)
         self.meta.setPlainText(text)
 
@@ -690,6 +873,8 @@ class ReviewWindow(QtWidgets.QMainWindow):
 
     def calculate_particle_properties(self, automatic=False, signal_label=None):
         if not self.events:self.error('질량·밀도를 계산할 후보가 없습니다.');return
+        if any(e.get('depth_metric')=='peak_prominence' for e in self.events):
+            self.error('현재 후보 값은 피크 돌출도입니다. 기존 국소 깊이 감도와 혼용할 수 없습니다. 이벤트 구간을 검토하고 SG Δf 재계산 후 물성 계산을 사용하세요.');return
         settings=self.get_property_settings()
         try:self.events,self.property_calibration=estimate_particle_properties(self.events,settings)
         except Exception as exc:self.error(str(exc));return
@@ -750,6 +935,8 @@ class ReviewWindow(QtWidgets.QMainWindow):
                           for event in self.events]
             pd.DataFrame(saved_events).to_csv(target,index=False,encoding='utf-8-sig')
             info=dict(source=str(self.path),settings=settings_dict(self.last_settings) if self.last_settings else None,metadata=self.metadata,thresholds=self.thresholds,pressure_changes=self.changes.to_dict('records'),sample_count=len(self.data),time_start=float(self.data.Time_s.iloc[0]),time_end=float(self.data.Time_s.iloc[-1]),note='탐색 후보이며 입자 확정/검출한계가 아닙니다.')
+            info['detection_options']=self.last_detection_options
+            info['detection_report']=self.detection_report
             info['noise_settings']=self.get_noise_settings()
             info['mit_noise_settings']=self.get_mit_noise_settings()
             info['savgol_settings']=self.savgol_panel.get_settings()
@@ -803,23 +990,84 @@ class ReviewWindow(QtWidgets.QMainWindow):
             self.error(str(exc))
 
     def calculate_mit_signal(self,select_event_index=None):
+        if self.mit_signal_worker is not None:
+            return
         if self.data is None or not self.events:
             self.error('MIT 피크 분석에는 검토 후보가 필요합니다.');return
         try:
-            settings=self.get_mit_signal_settings()
-            manual={index:[float(value) for value in event.get('_mit_manual_antinode_times',[])]
-                    for index,event in enumerate(self.events,1) if '_mit_manual_antinode_times' in event}
-            result=analyze_mit_signal(self.data,self.events,**settings,
-                noise_guard_s=self.mit_guard.value(),noise_min_duration_s=self.mit_min_duration.value(),
-                manual_antinode_times=manual)
-            self.mit_signal_panel.set_result(result,self.path,deepcopy(self.metadata))
-            if select_event_index is not None:
-                matches=np.flatnonzero(result['summary'].event_index.to_numpy()==int(select_event_index))
-                if len(matches):self.mit_signal_panel.table.selectRow(int(matches[0]))
-            self.right_tabs.setCurrentWidget(self.mit_signal_panel)
-            valid=int((result['summary'].status=='ok').sum())
-            self.statusBar().showMessage(f'MIT 방식 피크 분석 완료: 유효 {valid}/{len(result["summary"])}개. 추정 파라미터와 antinode를 확인하세요.')
+            result=analyze_mit_signal(self.data,self.events,**self._mit_signal_options())
+            self._show_mit_signal_result(result,select_event_index)
         except Exception as exc:self.error(str(exc))
+
+    def _mit_signal_options(self):
+        options = self.get_mit_signal_settings()
+        options.update(
+            noise_guard_s=self.mit_guard.value(),
+            noise_min_duration_s=self.mit_min_duration.value(),
+            manual_antinode_times={
+                index: list(event['_mit_manual_antinode_times'])
+                for index, event in enumerate(self.events, 1)
+                if '_mit_manual_antinode_times' in event
+            },
+            smoothed_frequency=self.savgol_panel.cached_signal(options['sg_window'], options['sg_order']),
+        )
+        return options
+
+    def _show_mit_signal_result(self,result,select_event_index=None):
+        self.mit_signal_panel.set_result(result,self.path,deepcopy(self.metadata))
+        if select_event_index is not None:
+            matches=np.flatnonzero(result['summary'].event_index.to_numpy()==int(select_event_index))
+            if len(matches):self.mit_signal_panel.table.selectRow(int(matches[0]))
+        self.right_tabs.setCurrentWidget(self.mit_signal_panel)
+        valid=int((result['summary'].status=='ok').sum())
+        self.statusBar().showMessage(f'MIT 방식 피크 분석 완료 · 유효 {valid}/{len(result["summary"])}개')
+
+    def _revise_mit_signal_inputs(self):
+        self.mit_signal_revision += 1
+
+    def start_mit_signal_analysis(self):
+        if self.mit_signal_worker is not None:
+            return
+        if self.data is None or not self.events:
+            self.error('MIT 피크 분석에는 검토 후보가 필요합니다.')
+            return
+        try:
+            options = self._mit_signal_options()
+        except ValueError as exc:
+            self.error(str(exc))
+            return
+        self.mit_signal_panel.invalidate()
+        worker = MitSignalWorker(self.data, self.events, options, self)
+        self.mit_signal_worker = worker
+        revision = self.mit_signal_revision
+
+        def still_current():
+            return self.data is worker.data and self.mit_signal_revision == revision
+
+        def finished_result(result):
+            if still_current():
+                self._show_mit_signal_result(result)
+            else:
+                self.statusBar().showMessage('분석 중 입력이 바뀌었습니다. 현재 설정으로 다시 분석하세요.')
+
+        def failed(message):
+            if still_current():
+                self.statusBar().showMessage('MIT 피크 분석 실패')
+                self.error(message)
+
+        worker.done.connect(finished_result)
+        worker.failed.connect(failed)
+        worker.finished.connect(self._mit_signal_finished)
+        self.savgol_panel.mit_btn.setEnabled(False)
+        self.savgol_panel.mit_btn.setText('MIT 피크 분석 중…')
+        self.statusBar().showMessage('MIT 피크 분석 중…')
+        worker.start()
+
+    def _mit_signal_finished(self):
+        self.mit_signal_worker.deleteLater()
+        self.mit_signal_worker = None
+        self.savgol_panel.mit_btn.setEnabled(True)
+        self.savgol_panel.mit_btn.setText('현재 SG 설정으로 MIT 피크 분석')
 
     def get_noise_settings(self):
         return dict(window_s=self.noise_window.value(),guard_s=self.noise_guard.value(),degree=self.noise_degree.currentIndex()+1)
@@ -925,6 +1173,15 @@ class ReviewWindow(QtWidgets.QMainWindow):
             self.events=loaded; self.thresholds=info.get('thresholds',[])
             self.removed_stack.clear(); self.undo_btn.setEnabled(False)
             self.last_settings=Settings(**info['settings']) if info.get('settings') else None
+            self.last_detection_options=info.get('detection_options',{'profile':'short'})
+            self.restore_detection_options(self.last_detection_options)
+            self.detection_report=info.get('detection_report',{})
+            if self.last_settings:
+                saved=self.last_settings
+                self.ref_start.setValue(saved.reference_start);self.ref_end.setValue(saved.reference_end)
+                self.start.setValue(saved.analyze_start);self.end.setValue(saved.analyze_end)
+                self.floor.setValue(saved.floor_hz);self.sigma.setValue(saved.sigma_multiplier);self.merge.setValue(saved.merge_s)
+                self.widths.setText(', '.join(str(value) for value in saved.widths))
             ns=info.get('noise_settings')
             if ns:
                 self.noise_window.setValue(ns.get('window_s',1.0)); self.noise_guard.setValue(ns.get('guard_s',.25)); self.noise_degree.setCurrentIndex(ns.get('degree',1)-1)
@@ -992,7 +1249,12 @@ class ReviewWindow(QtWidgets.QMainWindow):
         self.export_progress.close(); self.error(message)
 
     def closeEvent(self,event):
-        if self.noise_panel.save_worker is not None and self.noise_panel.save_worker.isRunning():
+        if self.mit_signal_worker is not None:
+            self.statusBar().showMessage('MIT 피크 분석이 끝난 뒤 닫아주세요.')
+            event.ignore()
+        elif self.load_worker is not None and self.load_worker.isRunning():
+            self.load_worker.requestInterruption();self.statusBar().showMessage('불러오기를 중단한 뒤 다시 닫아주세요.');event.ignore()
+        elif self.noise_panel.save_worker is not None and self.noise_panel.save_worker.isRunning():
             self.statusBar().showMessage('노이즈 / SNR 저장이 끝난 뒤 닫아주세요.'); event.ignore()
         elif self.figure_worker is not None and self.figure_worker.isRunning():
             self.statusBar().showMessage('그래프 저장을 마치거나 중단한 뒤 닫아주세요.'); event.ignore()
@@ -1014,7 +1276,7 @@ def main():
     app=QtWidgets.QApplication(sys.argv)
     configure_application(app)
     window=ReviewWindow(); window.show()
-    if len(sys.argv)>1:window.load_file(sys.argv[1])
+    if len(sys.argv)>1:QtCore.QTimer.singleShot(0,lambda:window.begin_load(sys.argv[1]))
     sys.exit(app.exec_())
 
 

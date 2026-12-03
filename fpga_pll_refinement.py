@@ -9,6 +9,8 @@ import time
 import numpy as np
 from PyQt5.QtCore import QThread, pyqtSignal
 from fpga_registers import pll_update_rate_hz
+from pll_validation import PLLValidationSettings, stability_metrics, stability_reason_text
+from fpga_peak_verification import PEAK_CHECK_ORDER, interleaved_peak_report
 
 
 class PeakSelectionError(ValueError):
@@ -31,6 +33,35 @@ def peak_groups(rows):
     return dict(groups=[g.tolist() for g in groups], quantum_counts=quantum,
                 tolerance_counts=tolerance,
                 required_contrast_counts=max(1.5*quantum,3*float(np.max(noise)),np.finfo(float).eps))
+
+
+def repeated_edge_rise(history):
+    """Weak, repeated edge rise can justify searching farther, never accepting a peak."""
+    if len(history) < 2:
+        return {}
+    pair = history[-2:]
+    if any(r.get("selection_failure_reason") != "noise" for r in pair):
+        return {}
+    if pair[0]["half_width_turns"] != pair[1]["half_width_turns"]:
+        return {}
+    evidence = {}
+    for side, index in (("left", 0), ("right", -1)):
+        observations = []
+        for record in pair:
+            rows = sorted(record["rows"], key=lambda r:r["offset_turns"])
+            center, edge = rows[len(rows)//2], rows[index]
+            midpoint = rows[len(rows)//4 if side == "left" else 3*len(rows)//4]
+            ref, end = record["reference"], record["end_reference"]
+            drift = abs(end["amplitude_counts"]-ref["amplitude_counts"])
+            limit = max(1., drift, 3*max(r["amplitude_uncertainty_counts"]
+                                         for r in (center,edge,ref,end)))
+            rise = edge["amplitude_counts"]-center["amplitude_counts"]
+            consistent = (rise > limit and
+                          center["amplitude_counts"]-limit <= midpoint["amplitude_counts"] <= edge["amplitude_counts"])
+            observations.append(dict(rise_counts=rise,limit_counts=limit,consistent=bool(consistent)))
+        if all(o["consistent"] for o in observations):
+            evidence[side] = observations
+    return evidence
 
 
 def compare_peak_splits(history):
@@ -155,10 +186,13 @@ class ClosedLoopDelayWorker(QThread):
     completed = pyqtSignal(object)
     failed = pyqtSignal(str)
     progress = pyqtSignal(str)
+    diagnostic = pyqtSignal(object)
 
     def __init__(self, controller, *, half_width=1/128, points=17, settle_s=.4,
-                 directory=None):
+                 directory=None, validation_settings=None):
         super().__init__()
+        self.validation_settings = validation_settings or PLLValidationSettings()
+        self.validation_settings.validate()
         self.controller = controller
         self.half_width, self.points, self.settle_s = half_width, points, settle_s
         self.directory = Path(directory or Path(__file__).parent/"diagnostics")
@@ -173,7 +207,7 @@ class ClosedLoopDelayWorker(QThread):
         if self.cancelled:
             raise RuntimeError("폐루프 delay 탐색 중지")
         if self._search_deadline is not None and self._now() >= self._search_deadline:
-            raise RuntimeError("폐루프 delay 탐색 제한 시간 초과: 최대점을 확인하지 못했습니다.")
+            raise RuntimeError(f"폐루프 delay 탐색 제한 시간 초과 ({self.validation_settings.search_timeout_s:g} s): 최대점을 확인하지 못했습니다.")
         receiver = self.controller.receiver
         if receiver is not None and receiver.error is not None:
             raise RuntimeError(f"UDP 수신 실패: {receiver.error}")
@@ -199,52 +233,43 @@ class ClosedLoopDelayWorker(QThread):
     def _stabilize(self, p, report):
         """Observe fixed-delay magnitude with AGC off before comparing delays.
 
-        Require four seconds of low variation and a small projected scan drift.
+        Require a full configured window and at least five observations.
         The end-to-end scan drift check remains independently mandatory.
         """
+        policy = self.validation_settings
         start = self._now()
         rate, block_size = self._magnitude_layout()
-        report.update(samples=[], accepted=False, timeout_s=30., window_s=4.,
-                      range_limit_fraction=.003, projected_drift_limit_fraction=.01,
+        report.update(samples=[], accepted=False, timeout_s=policy.timeout_s, window_s=policy.window_s,
+                      range_limit_fraction=policy.range_limit_fraction,
+                      projected_drift_limit_fraction=policy.projected_drift_limit_fraction,
+                      minimum_observations=policy.minimum_observations,
                       repeatability_is_stability_gate=False,
                       scan_duration_estimate_s=max(20., (self.points+2)*(2*self.settle_s+4*block_size/rate)))
-        self._point(p, 0)  # Validate tracking, disable AGC and select magnitude.
+        self._point(p, 0)
         while True:
             self._check()
             amplitude, uncertainty = self._samples()
             elapsed = self._now()-start
             if not np.isfinite(amplitude) or not np.isfinite(uncertainty) or not 0 < amplitude < .98*(2**32-1):
                 raise RuntimeError("진폭 신호가 0 또는 포화 상태입니다.")
-            sample = dict(elapsed_s=elapsed, amplitude_counts=amplitude,
-                          amplitude_uncertainty_counts=uncertainty)
-            report["samples"].append(sample)
-            # Keep the last sample at/before the window boundary as well.
-            samples = report["samples"]
-            first = max((i for i, s in enumerate(samples) if s["elapsed_s"] <= elapsed-4.), default=0)
-            recent = samples[first:]
-            if len(recent) >= 5 and recent[-1]["elapsed_s"]-recent[0]["elapsed_s"] >= 4.:
-                t = np.array([s["elapsed_s"] for s in recent])
-                a = np.array([s["amplitude_counts"] for s in recent])
-                median = float(np.median(a))
-                span = float(np.ptp(a)/median)
-                slope = float(np.polyfit(t-t[0], a, 1)[0]/median)
-                projected = abs(slope)*report["scan_duration_estimate_s"]
-                report.update(range_fraction=span, slope_fraction_per_s=slope,
-                              projected_drift_fraction=projected, elapsed_s=elapsed)
-                # Repeatability is diagnostic here, not a stability veto or
-                # permission to relax the measured range/trend limits.
-                noise = max(s["amplitude_uncertainty_counts"] for s in recent)/median
-                report["six_repeatability_fraction"] = 6*noise
-                if span <= .003 and projected <= .01:
-                    report["accepted"] = True
-                    return
-            self.progress.emit("AGC 해제 후 진폭 안정화 대기 · " + f"{elapsed:.1f}/30 s · A={amplitude:.0f} counts")
-            if elapsed >= 30.:
-                raise RuntimeError("AGC 해제 후 진폭 안정화 시간 초과: " +
-                                   f"A={amplitude:.0f} counts; range={report.get('range_fraction', float('nan')):.2%}, " +
-                                   f"projected drift={report.get('projected_drift_fraction', float('nan')):.2%}; " +
-                                   f"6*repeatability (diagnostic)={report.get('six_repeatability_fraction', float('nan')):.2%}; " +
-                                   "limits: range<=0.30%, projected drift<=1.00%")
+            report["samples"].append(dict(elapsed_s=elapsed, amplitude_counts=amplitude,
+                                          amplitude_uncertainty_counts=uncertainty))
+            report.update(stability_metrics(report["samples"], policy, report["scan_duration_estimate_s"]))
+            report["elapsed_s"] = elapsed
+            if report["metrics_computed"]:
+                detail = (f"range={report['range_fraction']:.2%} / {policy.range_limit_fraction:.2%}; "
+                          f"projected drift={report['projected_drift_fraction']:.2%} / {policy.projected_drift_limit_fraction:.2%}; "
+                          f"{report['observation_count']}개 / {report['observed_window_s']:.1f} s; {stability_reason_text(report['reason'])}")
+            else:
+                detail = (f"관측값 {report['observation_count']}/{policy.minimum_observations}개; "
+                          f"관측 시간 {report['observed_window_s']:.1f}/{policy.window_s:.1f} s — 판정 대기")
+            prefix = "AGC 해제 후 " if p.mode.enable_agc else "AGC 꺼짐 · "
+            self.progress.emit(prefix + f"진폭 안정화 {elapsed:.1f}/{policy.timeout_s:g} s · " + detail)
+            self.diagnostic.emit(dict(kind="stability", **{k:v for k,v in report.items() if k != "samples"}))
+            if report["accepted"]:
+                return
+            if elapsed >= policy.timeout_s:
+                raise RuntimeError(prefix + "진폭 안정화 시간 초과: " + f"A={amplitude:.0f} counts; " + detail)
             self._wait(.5)
             self.controller.drain_stream(1000)
 
@@ -310,12 +335,15 @@ class ClosedLoopDelayWorker(QThread):
         if abs(freq-p.frequency_hz) > allowed or jitter > allowed/4:
             raise RuntimeError("선택 공진 부근의 안정적인 추적을 확인하지 못했습니다.")
         self._signal(p, 2)
+        amplitude_started = self._now()
         amplitude, uncertainty = self._samples()
+        amplitude_time = (amplitude_started+self._now())/2
         if amplitude <= 0 or amplitude >= .98*(2**32-1):
             raise RuntimeError("진폭 신호가 0 또는 포화 상태입니다.")
         return dict(offset_turns=float(offset), delay_turns=delay, frequency_hz=freq,
                     frequency_jitter_hz=jitter, amplitude_counts=amplitude,
                     amplitude_uncertainty_counts=uncertainty,
+                    amplitude_host_monotonic_s=amplitude_time,
                     amplitude_measurement=getattr(self,"_last_amplitude_measurement",None))
 
     def _scan(self, p, width, record):
@@ -323,24 +351,108 @@ class ClosedLoopDelayWorker(QThread):
         record["reference"] = reference
         offsets=np.linspace(-width,width,self.points)
         order=sorted(offsets,key=lambda x:(abs(x),x))
-        if record.get("measurement_round",1)%2==0:
+        if record.get("reverse_order", record.get("measurement_round",1)%2==0):
             order.reverse()
         record["acquisition_order_offsets"]=[float(x) for x in order]
         for i,offset in enumerate(order):
             self.progress.emit(f"폐루프 delay 탐색 {record['range_attempt']}회 {i+1}/{self.points} · ±{width:.6f} turn")
-            record["rows"].append(self._point(p,float(offset)))
+            point = self._point(p,float(offset))
+            point["offset_turns"] = float(offset)
+            record["rows"].append(point)
         end_reference=self._point(p,0)
         record["end_reference"]=end_reference
+        record["peak_geometry"] = peak_groups(record["rows"])
+        self.diagnostic.emit(dict(kind="peak_scan", rows=[dict(r) for r in record["rows"]],
+                                  geometry=record["peak_geometry"], measurement_round=record.get("measurement_round",1)))
         change = end_reference["amplitude_counts"]-reference["amplitude_counts"]
         # Noise must never grant permission for additional physical drift.
-        limit = .01*reference["amplitude_counts"]
+        limit = self.validation_settings.scan_drift_limit_fraction*reference["amplitude_counts"]
         record["drift"] = dict(change_counts=change,
             change_fraction=change/reference["amplitude_counts"], limit_counts=limit,
-            limit_fraction=.01)
+            limit_fraction=self.validation_settings.scan_drift_limit_fraction)
         if abs(change) > limit:
             raise RuntimeError("탐색 전후 진폭 drift가 커서 최대점을 신뢰할 수 없습니다." +
                 f" A: {reference['amplitude_counts']:.0f} -> {end_reference['amplitude_counts']:.0f} counts; " +
-                f"drift={change/reference['amplitude_counts']:+.2%}, limit=1.00%")
+                f"drift={change/reference['amplitude_counts']:+.2%}, limit={self.validation_settings.scan_drift_limit_fraction:.2%}")
+
+    def _verify_peak_candidate(self, p, result, record):
+        peak = result["peak"]
+        width = record["half_width_turns"]
+        offsets = dict(left=-width, candidate=peak["offset_turns"], right=width)
+        if not offsets["left"] < offsets["candidate"] < offsets["right"]:
+            raise ValueError("Candidate must be inside the measured delay range")
+        samples = []
+        # Save partial raw observations even on cancellation, UDP loss or timeout.
+        check = dict(scan_point=peak, measurements=samples, accepted=False,
+                     method="interleaved_candidate_edge_contrasts")
+        record["candidate_verification"] = check
+        for index, role in enumerate(PEAK_CHECK_ORDER):
+            self._check()
+            self.progress.emit(f"최대점 교차 검증 {index+1}/{len(PEAK_CHECK_ORDER)} · {role}")
+            start = self._now()
+            point = dict(self._point(p, offsets[role]))
+            point.setdefault("amplitude_host_monotonic_s", (start+self._now())/2)
+            point.update(role=role,offset_turns=float(offsets[role]))
+            samples.append(point)
+        check.update(interleaved_peak_report(samples,
+            result["magnitude_quantum_estimate_counts"],
+            self.validation_settings.scan_drift_limit_fraction))
+        worst = max(check["candidate_repeats"],
+                    key=lambda r:abs(r["change_counts"])/r["limit_counts"])
+        check.update(repeated_point=samples[-1],change_counts=worst["change_counts"],
+                     limit_counts=worst["limit_counts"],
+                     scan_to_final_change_counts=samples[-1]["amplitude_counts"]-peak["amplitude_counts"])
+        result.update(reference=record["reference"], end_reference=record["end_reference"],
+                      verification=samples[-1], verification_limit_counts=worst["limit_counts"],
+                      verification_change_counts=worst["change_counts"],
+                      verification_accepted=check["accepted"], peak_verification=check)
+        self.diagnostic.emit(dict(kind="peak_verification", report=check))
+        if check["accepted"]:
+            result["scan_peak"] = peak
+            result["peak"] = {k:v for k,v in samples[-1].items() if k != "role"}
+            result["selected_contrast_counts"] = min(c["contrast_counts"] for c in check["comparisons"])
+            return None
+        smallest = min(check["comparisons"], key=lambda c:c["contrast_counts"]-c["required_contrast_counts"])
+        return ("선택 진폭 최대점 재측정 불일치: " +
+                f"cross contrast={smallest['contrast_counts']:.2f} counts; "
+                f"required>{smallest['required_contrast_counts']:.2f} counts; " +
+                ", ".join(check["failure_reasons"]))
+
+    def _retry_peak_candidate(self, p, result, record, mismatch, attempts, stabilizations):
+        width = record["half_width_turns"]
+        first_range = record["range_attempt"]
+        reverse = not record.get("reverse_order", record["measurement_round"]%2 == 0)
+        self._amplitude_window_s = min(.2, 2*self._amplitude_window_s)
+        for range_attempt in range(first_range, 4):
+            self.progress.emit(mismatch + " · 같은 범위를 역순으로 한 번 더 탐색")
+            next_round = record["measurement_round"]+1 if range_attempt == first_range else 1
+            stabilization = dict(attempt=range_attempt, measurement_round=next_round,
+                                 verification_retry=True)
+            stabilizations.append(stabilization)
+            self._stabilize(p, stabilization)
+            retry = dict(half_width_turns=width, rows=[], range_attempt=range_attempt,
+                         measurement_round=next_round, verification_retry=True,
+                         reverse_order=reverse, amplitude_window_requested_s=self._amplitude_window_s)
+            attempts.append(retry)
+            self._scan(p,width,retry)
+            try:
+                result = select_amplitude_peak(retry["rows"],p.pll_delay_turns,width)
+            except PeakSelectionError as exc:
+                retry.update(selection_error=str(exc), selection_failure_reason=exc.reason,
+                             selection_details=exc.details)
+                if exc.reason == "boundary" and range_attempt < 3 and width < 1/32:
+                    retry["range_expansion_reason"] = "boundary_after_verification"
+                    width = min(2*width,1/32)
+                    reverse = not reverse
+                    self.progress.emit("최대점 재탐색 경계 도달 · 탐색 범위 확대")
+                    continue
+                raise RuntimeError(mismatch + " · 재탐색 실패: " + str(exc)) from exc
+            result["search_half_width_turns"] = width
+            mismatch = self._verify_peak_candidate(p, result, retry)
+            if mismatch:
+                raise RuntimeError(mismatch)
+            return result, retry
+        raise RuntimeError(mismatch)
 
     def run(self):
         p = self.controller.last_parameters
@@ -356,12 +468,13 @@ class ClosedLoopDelayWorker(QThread):
             self.settle_s=max(self.settle_s,5*p.resonator_q/(np.pi*p.frequency_hz),
                               5/(2*np.pi*p.loop_bandwidth_hz))
             # AGC off during comparison, drive/NCO gain unchanged.
-            self._search_deadline = self._now()+180.
+            self._search_deadline = self._now()+self.validation_settings.search_timeout_s
             width=self.half_width
             for attempt in range(3):
                 range_history=[]
                 # Repeat noisy comparisons at the same offsets, acquiring
-                # longer windows; only a true edge maximum widens the range.
+                # longer windows; a resolved boundary or repeatable edge rise
+                # can request a wider search, never waive peak verification.
                 for measurement_round in range(3):
                     self._amplitude_window_s = .05*2**measurement_round
                     rows=[]
@@ -374,6 +487,7 @@ class ClosedLoopDelayWorker(QThread):
                     attempts.append(record)
                     self._scan(p,width,record)
                     range_history.append(record)
+
                     try:
                         result=select_amplitude_peak(rows,p.pll_delay_turns,width)
                         if any(r.get("selection_failure_reason")=="split" for r in range_history[:-1]):
@@ -402,30 +516,34 @@ class ClosedLoopDelayWorker(QThread):
                                 continue
                             raise RuntimeError("반복 측정 후에도 잡음 때문에 최대 구간을 구별할 수 없습니다."+
                                                " "+split_summary(evidence,p.pll_delay_turns))
-                        if exc.reason == "noise" and measurement_round < 2:
-                            self.progress.emit("잡음 때문에 최대점 추가 측정 · " + f"{measurement_round+2}/3")
-                            continue
+                        if exc.reason == "noise":
+                            edge_evidence = repeated_edge_rise(range_history)
+                            if edge_evidence and attempt < 2 and width < 1/32:
+                                record["edge_rise_expansion"] = edge_evidence
+                                width=min(2*width,1/32)
+                                self.progress.emit("반복 측정에서 경계 쪽 진폭 상승 · 탐색 범위 확대")
+                                break
+                            if measurement_round < 2:
+                                self.progress.emit("잡음 때문에 최대점 추가 측정 · " + f"{measurement_round+2}/3")
+                                continue
                         if exc.reason == "boundary" and attempt < 2 and width < 1/32:
                             width=min(2*width,1/32)
                             break
                         raise
                 if result is not None:
                     break
-            reference=record["reference"]
-            end_reference=record["end_reference"]
             result["search_half_width_turns"]=width
-            offset = (result["delay_turns"]-p.pll_delay_turns+.5) % 1-.5
-            verify = self._point(p, offset)
-            peak_amplitude=result["peak"]["amplitude_counts"]
-            verification_limit=min(.01*peak_amplitude, max(.005*peak_amplitude,
-                4*max(verify["amplitude_uncertainty_counts"],result["peak"]["amplitude_uncertainty_counts"])))
-            result["verification_limit_counts"]=verification_limit
-            if abs(verify["amplitude_counts"]-peak_amplitude) > verification_limit:
-                raise RuntimeError("선택 진폭 최대점 재측정 불일치")
+            mismatch = self._verify_peak_candidate(p, result, record)
+            if mismatch:
+                result, record = self._retry_peak_candidate(
+                    p, result, record, mismatch, attempts, stabilizations)
+                rows = record["rows"]
+            result["validation_settings"] = self.validation_settings.to_dict()
+            self.diagnostic.emit(dict(kind="selected_peak", peak=result["peak"]))
             selected = result["delay_turns"]
-            result.update(reference=reference, end_reference=end_reference, verification=verify)
             result["context"]=dict(center_hz=p.frequency_hz,cic_rate=p.cic_rate,
-                                   drive_fraction=p.drive_amplitude_fraction,agc=p.mode.enable_agc)
+                                   drive_fraction=p.drive_amplitude_fraction,agc=p.mode.enable_agc,
+                                   pi_gain_scale=p.pi_gain_scale)
         except Exception as exc:
             error = str(exc)
         finally:
@@ -451,7 +569,7 @@ class ClosedLoopDelayWorker(QThread):
             try:
                 self.directory.mkdir(parents=True, exist_ok=True)
                 stem = self.directory/f"fpga_delay_peak_{datetime.now():%Y%m%d_%H%M%S_%f}"
-                metadata = dict(schema_version=3,accepted=error is None, error=error, result=result, rows=rows,attempts=attempts,
+                metadata = dict(schema_version=5, validation_settings=self.validation_settings.to_dict(),accepted=error is None, error=error, result=result, rows=rows,attempts=attempts,
                                 stabilizations=stabilizations,
                                 agc_during_search=False, original_agc=p.mode.enable_agc if p else None,
                                 original_delay=p.pll_delay_turns if p else None,
@@ -463,7 +581,8 @@ class ClosedLoopDelayWorker(QThread):
                                 half_width_turns=self.half_width,points=self.points,
                                 settle_s=self.settle_s,
                                 uncertainty_method="empirical spread of fixed-duration magnitude-window medians; not a confidence interval",
-                                search_timeout_s=180.,drift_limit_fraction=.01,
+                                search_timeout_s=self.validation_settings.search_timeout_s,
+                                drift_limit_fraction=self.validation_settings.scan_drift_limit_fraction,
                                 sampling="sequential frequency and unsigned magnitude; no simultaneous sampling")
                 stem.with_suffix(".json").write_text(json.dumps(metadata,ensure_ascii=False,indent=2),encoding="utf-8")
                 if rows:

@@ -278,6 +278,9 @@ class ParameterSweepMixin:
             QMessageBox.warning(self, '실험 조건', str(exc))
 
     def start_parameter_sweep(self, checked=False, *, directory=None):
+        if self._pressure_feedback_busy():
+            QMessageBox.warning(self, "차압 자동 유지", "차압 자동 유지를 해제한 뒤 Parameter Sweep을 시작하세요.")
+            return
         if self._parameter_busy():
             return
         try:

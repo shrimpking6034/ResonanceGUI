@@ -52,7 +52,7 @@ class PressureTests(unittest.TestCase):
                 driver = MagicMock()
                 driver.Task.return_value = task
                 with patch.object(gui, "nidaqmx", driver):
-                    self.assertTrue(window._pingpong_apply_direction(False))
+                    window._apply_manual_pressure()
                     driver.Task.assert_called_once()
                     self.assertEqual(task.ao_channels.add_ao_voltage_chan.call_count, 2)
                     values = task.write.call_args.args[0]

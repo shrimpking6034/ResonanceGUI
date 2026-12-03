@@ -79,11 +79,18 @@ from baseline_analysis import (timing_quality, linear_baseline, rolling_metrics,
 from experiment_analysis import compare_baselines, write_comparison, integration_diagnostics
 from particle_review_core import Settings as ParticleSettings
 from particle_review_core import calibrate_detector, detect_calibrated
+from particle_detection import analyze_snapshot, ALGORITHM_VERSION
+from live_particle_peaks import (
+    PEAK_LOOKBACK_S, calibrate_peak_detector, detect_peak_trains, peak_trains_overlap,
+)
 from live_savgol import filter_frequency_ms
 from live_buffers import RollingBuffer
 from session_storage import PlotterSpool, atomic_json, atomic_sweep
 from allan_export import save_allan_export
 from pressure_monitor import PressureMonitor, pressure_kpa
+from pressure_feedback import PressureFault
+from pressure_feedback_gui import PressureFeedbackMixin
+from pingpong_balance import ReversalDelayBalance, TransitBalance
 from camera_link_gui import CameraLinkMixin
 from fpga_i18n import FileDialog as QFileDialog,source_widget_text,source_combo_text,source_combo_item
 
@@ -212,42 +219,11 @@ def setup_dual_axis(plot):
     return vb2
 
 
-class CollapsibleSection(QWidget):
-    """Compact disclosure section used by the long left control panel."""
-
-    def __init__(self, title, content, expanded=False, parent=None):
-        super().__init__(parent)
-        self.content = content
-        if isinstance(content, QGroupBox):
-            content.setTitle("")
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(2)
-        self.toggle = QToolButton()
-        self.toggle.setText(title)
-        self.toggle.setCheckable(True)
-        self.toggle.setChecked(bool(expanded))
-        self.toggle.setArrowType(Qt.DownArrow if expanded else Qt.RightArrow)
-        self.toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        self.toggle.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.toggle.setStyleSheet(
-            "QToolButton { text-align: left; font-weight: bold; padding: 6px; "
-            "border: 1px solid #b8b8b8; background: #eeeeee; }"
-        )
-        self.content.setVisible(bool(expanded))
-        self.toggle.toggled.connect(self._set_expanded)
-        layout.addWidget(self.toggle)
-        layout.addWidget(self.content)
-
-    def _set_expanded(self, expanded):
-        self.toggle.setArrowType(Qt.DownArrow if expanded else Qt.RightArrow)
-        self.content.setVisible(expanded)
-        self.updateGeometry()
-
-
 # ---------------------------------------------------------------------------
 # HF2LI controller (thin domain layer over the ctypes wrapper)
 # ---------------------------------------------------------------------------
+from collapsible_section import CollapsibleSection, fold_child_groups
+
 class HFController:
     """Wraps one dedicated ZIConnection. Not shared across threads."""
 
@@ -591,6 +567,7 @@ class PlotterWorker(QThread):
         self.emit_period_s = max(0.01, float(emit_period_s))
         self.timing_enabled = timing_enabled
         self._stop = False
+        self.latest_sample_s = None
 
     def stop(self):
         self._stop = True
@@ -633,6 +610,8 @@ class PlotterWorker(QThread):
                     r = float(np.hypot(x, y))
                     theta = float(np.degrees(np.arctan2(y, x)))
                     pending.append((t, r, theta, frequency, x, y, poll_latency))
+                if pending:
+                    self.latest_sample_s = pending[-1][0]
                 now = time.perf_counter()
                 if pending and (now - last_emit >= self.emit_period_s or len(pending) >= actual_rate_hz * self.emit_period_s):
                     self.batch_ready.emit(pending)
@@ -665,34 +644,25 @@ class PlotterWorker(QThread):
 
 
 class LiveParticleAnalysisWorker(QThread):
-    """Apply the offline multi-width detector to a bounded live snapshot."""
+    """Calibrate or scan a bounded live snapshot off the GUI thread."""
     completed = pyqtSignal(object)
     failed = pyqtSignal(str)
 
-    def __init__(self, time_s, frequency_hz, settings, thresholds=None, savgol=None):
+    def __init__(self, time_s, frequency_hz, settings, thresholds=None, savgol=None,
+                 profile="short", after_s=0.0):
         super().__init__()
         self.time_s = np.asarray(time_s, dtype=float)
         self.frequency_hz = np.asarray(frequency_hz, dtype=float)
         self.settings = settings
         self.thresholds = thresholds
         self.savgol = savgol or {"enabled": False}
+        self.profile = profile
+        self.after_s = after_s
 
     def run(self):
         try:
-            filtered, window_samples = filter_frequency_ms(
-                self.time_s, self.frequency_hz, **self.savgol)
-            data = pd.DataFrame({"Time_s": self.time_s, "Frequency_Hz": filtered})
-            if self.thresholds is None:
-                payload = {"mode": "calibration",
-                           "thresholds": calibrate_detector(data, self.settings)}
-            else:
-                payload = {"mode": "detection",
-                           "events": detect_calibrated(data, self.settings, self.thresholds),
-                           "analyze_end": float(self.settings.analyze_end)}
-            payload["savgol_window_samples"] = window_samples
-            payload["savgol_effective_window_ms"] = (
-                1000.0 * window_samples * float(np.median(np.diff(self.time_s)))
-                if window_samples else 0.0)
+            payload = analyze_snapshot(self.time_s, self.frequency_hz, self.settings,
+                                       self.thresholds, self.savgol, self.profile, self.after_s)
             self.completed.emit(payload)
         except Exception as exc:
             self.failed.emit(str(exc))
@@ -825,7 +795,7 @@ if __name__ == "__main__":
 from hf2_features import HF2FeaturesMixin
 
 
-class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
+class MainWindow(PressureFeedbackMixin, CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(f"Steel-Tube Resonator Control (HF2LI + NI-DAQ) v{APP_VERSION}")
@@ -919,25 +889,24 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
         self.baseline_active = False
         self._last_baseline_ui_update_t = -np.inf
         self._switch_event_pending = False
-        self._last_flow_direction = "Idle"
         self.pressure_commands = {channel: 0.0 for channel in DAQ_CHANNELS.values()}
+        self._init_pressure_feedback()
         self.pressure_worker = None
         self.pressure_sample_time = None
         self.measured_pressure_a = None
         self.measured_pressure_b = None
         self.temperature_c = None
 
-        # Ping-pong (particle repeat-measurement) state machine, driven off
-        # the Plotter's own live frequency stream -- see _pingpong_step().
+        # Pressure reversal consumes confirmed events from the live detector.
         self.pingpong_active = False
-        self.pingpong_state = "baseline"   # 'baseline' | 'transit' | 'settling'
-        self.pingpong_baseline_f = None
-        self.pingpong_transit_start_t = None
-        self.pingpong_transit_min_f = None
-        self.pingpong_forward = True
+        self._pending_pingpong_event = None
+        self._pingpong_balance = None
+        self._pingpong_delay_balance = None
+        self._saved_pingpong_bias_v = None
+        self._pingpong_output_reference = None
+        self.pingpong_accept_after_s = -np.inf
         self.pingpong_cycle_count = 0
-        self.pingpong_settle_until_t = None
-        self.pingpong_events = []  # list of (t, depth_hz, duration_s)
+        self.pingpong_events = []
 
         self._init_camera_link()
         self._build_ui()
@@ -960,10 +929,14 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
             "pll_range_spin", "pll_target_bw_spin", "pll_p_spin", "pll_i_spin",
             "pll_d_spin", "pll_pm_spin", "pll_derivative_check", "pll_integral_check",
             "pll_invert_sign_check",
-            "live_savgol_enabled", "live_savgol_window_ms_spin", "live_savgol_order_spin",
-            "live_residual_enabled",
+            "live_particle_profile_combo", "live_savgol_enabled",
+            "live_savgol_window_ms_spin", "live_savgol_order_spin",
+            "live_residual_enabled", "pp_reversal_delay_spin", "pp_balance_start_combo",
+            "pp_idle_timeout_spin", "pp_directional_delay_check", "pp_reverse_delay_spin",
+            "pp_delay_balance_check", "pp_delay_limit_spin",
         )
         widgets = {name: getattr(self, name) for name in names}
+        widgets.update(self._pressure_feedback_settings_widgets())
         if not hasattr(self, "fpga"):
             widgets.update(self._auto_settings_widgets())
             widgets["hf2_step_spin"] = self.hf2_step_spin
@@ -976,19 +949,35 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
                 values[name] = widget.currentData() if name == "pll_input_combo" else source_combo_text(widget)
             elif isinstance(widget, QCheckBox):
                 values[name] = widget.isChecked()
+            elif isinstance(widget, QLineEdit):
+                values[name] = widget.text()
             else:
                 values[name] = widget.value()
-        atomic_json(STATE_DIR / "last_settings.json", {"version": 1, "values": values})
+        atomic_json(STATE_DIR / "last_settings.json", {"version": 1, "values": values,
+                    "pingpong_bias_v": self._saved_pingpong_bias_v,
+                    "sections": {section.state_key():section.toggle.isChecked()
+                                 for section in self.findChildren(CollapsibleSection)}})
 
     def _restore_last_settings(self):
         path = STATE_DIR / "last_settings.json"
         if not path.exists():
             return
         try:
-            values = json.loads(path.read_text(encoding="utf-8")).get("values", {})
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            bias = saved.get("pingpong_bias_v")
+            if type(bias) in (int, float) and np.isfinite(bias):
+                self._saved_pingpong_bias_v = float(bias)
+                self._update_saved_pingpong_bias_label()
+            values = saved.get("values", {})
+            sections = saved.get("sections", {})
+            for section in self.findChildren(CollapsibleSection):
+                if section.state_key() in sections:
+                    section.toggle.setChecked(bool(sections[section.state_key()]))
             if ("live_savgol_window_ms_spin" not in values and
                     isinstance(values.get("live_savgol_window_spin"), float)):
                 values["live_savgol_window_ms_spin"] = values["live_savgol_window_spin"]
+            if "pp_reversal_delay_spin" in values:
+                values.setdefault("pp_reverse_delay_spin", values["pp_reversal_delay_spin"])
             for name, widget in self._settings_widgets().items():
                 if name not in values:
                     continue
@@ -1003,6 +992,8 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
                         if index>=0: widget.setCurrentIndex(index)
                 elif isinstance(widget, QCheckBox):
                     widget.setChecked(bool(value))
+                elif isinstance(widget, QLineEdit) and isinstance(value, str):
+                    widget.setText(value)
                 elif isinstance(value, (int, float)) and np.isfinite(value):
                     widget.setValue(value)
         except (OSError, ValueError, TypeError) as exc:
@@ -1012,11 +1003,15 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
         self.settings_save_timer = QTimer(self)
         self.settings_save_timer.setSingleShot(True)
         self.settings_save_timer.timeout.connect(self._save_last_settings)
+        for section in self.findChildren(CollapsibleSection):
+            section.toggle.toggled.connect(lambda *_: self.settings_save_timer.start(500))
         for widget in self._settings_widgets().values():
             if isinstance(widget, QComboBox):
                 widget.currentIndexChanged.connect(lambda *_: self.settings_save_timer.start(500))
             elif isinstance(widget, QCheckBox):
                 widget.toggled.connect(lambda *_: self.settings_save_timer.start(500))
+            elif isinstance(widget, QLineEdit):
+                widget.textChanged.connect(lambda *_: self.settings_save_timer.start(500))
             else:
                 widget.valueChanged.connect(lambda *_: self.settings_save_timer.start(500))
 
@@ -1093,6 +1088,7 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
         left.addWidget(CollapsibleSection(section.title(), section, expanded=False))
         section = self._build_pingpong_group()
         left.addWidget(CollapsibleSection(section.title(), section, expanded=False))
+        fold_child_groups(left_widget)
         left.addStretch(1)
 
         emergency_btn = QPushButton("⚠ 긴급 정지 (모든 출력 0)")
@@ -1206,7 +1202,7 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
         self.plotter_r_curve = pg.PlotCurveItem(pen=pg.mkPen('r', width=1.5))
         self.plotter_vb2.addItem(self.plotter_r_curve)
 
-        # Marks where the ping-pong state machine detected a particle transit.
+        # Marks confirmed particle transits that triggered a pressure reversal.
         self.pingpong_markers = pg.ScatterPlotItem(size=10, brush=pg.mkBrush('orange'), pen=pg.mkPen('k'))
         self.plotter_plot.addItem(self.pingpong_markers)
 
@@ -1234,8 +1230,6 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
         title_row = QHBoxLayout()
         title = QLabel("REAL-TIME PARTICLE DETECTION")
         title.setStyleSheet("font-size: 22px; font-weight: 800; color: #14213d;")
-        subtitle = QLabel("PLL frequency · offline multi-width algorithm")
-        subtitle.setStyleSheet("color: #60708a; font-size: 12px;")
         title_row.addWidget(title)
         title_row.addStretch(1)
         self.live_pause_btn = QPushButton("Plotter 일시정지")
@@ -1243,7 +1237,6 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
         self.live_pause_btn.setToolTip("스트림 연결은 유지하고 기록·그래프 갱신·입자 검출을 잠시 멈춥니다.")
         self.live_pause_btn.clicked.connect(self.toggle_plotter_pause)
         title_row.addWidget(self.live_pause_btn)
-        title_row.addWidget(subtitle)
         layout.addLayout(title_row)
 
         cards = QHBoxLayout()
@@ -1254,7 +1247,7 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
         for caption, value, accent in (
             ("DETECTOR", self.live_state_value, "#147d64"),
             ("PARTICLE CANDIDATES", self.live_count_value, "#1b65d6"),
-            ("LATEST DEPTH", self.live_latest_value, "#e07a1f"),
+            ("LATEST PEAK HEIGHT", self.live_latest_value, "#e07a1f"),
             ("PLL FREQUENCY", self.live_frequency_value, "#6f42c1"),
         ):
             card = QWidget()
@@ -1823,6 +1816,9 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
         self.pll_enable_btn.toggled.connect(self.toggle_pll)
         layout.addWidget(self.pll_enable_btn, row, 0, 1, 2)
 
+        from collapsible_section import fold_grid_rows
+        fold_grid_rows(layout, 8, 15, "PID 고급 설정 · 수치 최적화")
+        fold_grid_rows(layout, 16, 18, "위상·피드백 진단")
         if not hasattr(self, "fpga"):
             self._build_hf2_step_controls(g)
 
@@ -2075,27 +2071,41 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
         return g
 
     def _build_live_particle_group(self):
-        g = QGroupBox("7. 실시간 파티클 검출 — 데모")
+        g = QGroupBox("7. 실시간 파티클 검출")
         layout = QGridLayout(g)
 
         self.live_particle_enabled = QCheckBox("PLL / Plotter 실행 중 자동 검출")
         self.live_particle_enabled.setChecked(True)
         self.live_particle_enabled.setToolTip(
-            "첫 blank 구간의 국소 깊이 noise로 문턱을 고정한 뒤 "
-            "오프라인 분석기와 같은 short(≤0.20초) 깊이 검출을 적용합니다."
+            "초기 blank에서 잡음 문턱을 학습한 뒤 선택한 방식으로 입자 통과를 검출합니다."
         )
         self.live_particle_enabled.toggled.connect(self.reset_live_particle_detector)
         layout.addWidget(self.live_particle_enabled, 0, 0, 1, 2)
 
-        layout.addWidget(QLabel("초기 blank 학습 (s):"), 1, 0)
+        layout.addWidget(QLabel("검출 방식:"), 1, 0)
+        self.live_particle_profile_combo = QComboBox()
+        modes = ("4차 모드 · 4피크", "5차 모드 · 5피크", "6차 모드 · 6피크",
+                 "7차 모드 · 7피크", "8차 모드 · 8피크", "9차 모드 · 9피크", "10차 모드 · 10피크")
+        for count, label in enumerate(modes, 4):
+            self.live_particle_profile_combo.addItem(label, f"mode{count}")
+        self.live_particle_profile_combo.addItem("단일 딥 · 기존 방식", "short")
+        self.live_particle_profile_combo.setCurrentIndex(self.live_particle_profile_combo.findData("mode7"))
+        self.live_particle_profile_combo.setToolTip(
+            "느린 기준선 변화를 제거한 뒤 선택한 모드와 같은 수의 피크를 한 번의 입자 통과로 검출합니다."
+        )
+        self.live_particle_profile_combo.currentIndexChanged.connect(self.reset_live_particle_detector)
+        layout.addWidget(self.live_particle_profile_combo, 1, 1)
+
+        layout.addWidget(QLabel("초기 blank 학습 (s):"), 2, 0)
         self.live_calibration_spin = QDoubleSpinBox()
         self.live_calibration_spin.setRange(6.0, 60.0)
         self.live_calibration_spin.setDecimals(1)
         self.live_calibration_spin.setValue(8.0)
         self.live_calibration_spin.setSuffix(" s")
-        layout.addWidget(self.live_calibration_spin, 1, 1)
+        self.live_calibration_spin.valueChanged.connect(self.reset_live_particle_detector)
+        layout.addWidget(self.live_calibration_spin, 2, 1)
 
-        layout.addWidget(QLabel("깊이 noise 배수 / 최소 깊이:"), 2, 0)
+        layout.addWidget(QLabel("잡음 배수 / 최소 피크 높이:"), 3, 0)
         sensitivity = QHBoxLayout()
         self.live_sigma_spin = QDoubleSpinBox()
         self.live_sigma_spin.setRange(1.0, 30.0)
@@ -2107,13 +2117,15 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
         self.live_floor_spin.setValue(0.15)
         self.live_floor_spin.setSuffix(" Hz")
         self.live_sigma_spin.setToolTip("blank 잡음의 배수입니다. 변경하면 검출을 초기화하고 blank를 다시 학습합니다.")
-        self.live_floor_spin.setToolTip("검출할 최소 국소 깊이입니다. 변경하면 검출을 초기화하고 blank를 다시 학습합니다.")
+        self.live_floor_spin.setToolTip(
+            "모드 검출은 피크 돌출도, 단일 딥 방식은 국소 깊이의 최소값입니다."
+        )
         self.live_sigma_spin.valueChanged.connect(self.reset_live_particle_detector)
         self.live_floor_spin.valueChanged.connect(self.reset_live_particle_detector)
         sensitivity.addWidget(self.live_sigma_spin)
         sensitivity.addWidget(QLabel("× /"))
         sensitivity.addWidget(self.live_floor_spin)
-        layout.addLayout(sensitivity, 2, 1)
+        layout.addLayout(sensitivity, 3, 1)
 
         self.live_savgol_enabled = QCheckBox("검출에 Savitzky–Golay 적용 · 필터선 실시간 표시")
         self.live_savgol_enabled.setChecked(False)
@@ -2121,7 +2133,7 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
             "blank 학습과 후보 검출에 적용하고 실시간 파티클 그래프에 같은 필터 결과를 분홍색으로 표시합니다. "
             "원시 그래프와 저장 CSV는 변경하지 않습니다. 설정을 바꾸면 문턱을 다시 학습합니다."
         )
-        layout.addWidget(self.live_savgol_enabled, 3, 0, 1, 2)
+        layout.addWidget(self.live_savgol_enabled, 4, 0, 1, 2)
         sg_controls = QHBoxLayout()
         self.live_savgol_window_ms_spin = QDoubleSpinBox()
         self.live_savgol_window_ms_spin.setRange(0.1, 500.0)
@@ -2139,8 +2151,8 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
         sg_controls.addWidget(self.live_savgol_window_ms_spin)
         sg_controls.addWidget(QLabel("/ 다항 차수"))
         sg_controls.addWidget(self.live_savgol_order_spin)
-        layout.addWidget(QLabel("필터 Window / 차수:"), 4, 0)
-        layout.addLayout(sg_controls, 4, 1)
+        layout.addWidget(QLabel("필터 Window / 차수:"), 5, 0)
+        layout.addLayout(sg_controls, 5, 1)
         self.live_savgol_window_ms_spin.setEnabled(False)
         self.live_savgol_order_spin.setEnabled(False)
         self.live_savgol_enabled.toggled.connect(self._update_live_sg_controls)
@@ -2151,17 +2163,17 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
 
         self.live_reset_btn = QPushButton("검출 초기화 · blank 재학습")
         self.live_reset_btn.clicked.connect(self.reset_live_particle_detector)
-        layout.addWidget(self.live_reset_btn, 5, 0, 1, 2)
+        layout.addWidget(self.live_reset_btn, 6, 0, 1, 2)
 
         self.live_detector_status = QLabel("대기: Plotter를 시작하면 자동으로 blank를 학습합니다.")
         self.live_detector_status.setWordWrap(True)
         self.live_detector_status.setStyleSheet("font-weight: 700; color: #147d64;")
-        layout.addWidget(self.live_detector_status, 6, 0, 1, 2)
+        layout.addWidget(self.live_detector_status, 7, 0, 1, 2)
 
         self.live_export_btn = QPushButton("실시간 후보 CSV 저장")
         self.live_export_btn.setEnabled(False)
         self.live_export_btn.clicked.connect(self.export_live_particle_csv)
-        layout.addWidget(self.live_export_btn, 7, 0, 1, 2)
+        layout.addWidget(self.live_export_btn, 8, 0, 1, 2)
         return g
 
     def _on_live_sg_settings_changed(self, *_):
@@ -2202,7 +2214,7 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
         self.pressure_direction_combo.addItems(["오른쪽 → 왼쪽 (AO0 높음)", "왼쪽 → 오른쪽 (AO1 높음)"])
         layout.addWidget(QLabel("기본 전압 Base (V):"), 0, 0)
         layout.addWidget(self.pp_base_v_spin, 0, 1, 1, 2)
-        layout.addWidget(QLabel("전체 차압 ΔV (V):"), 1, 0)
+        layout.addWidget(QLabel("수동 차동 전압 ΔV (V):"), 1, 0)
         layout.addWidget(self.pp_delta_v_spin, 1, 1, 1, 2)
         layout.addWidget(QLabel("방향:"), 2, 0)
         layout.addWidget(self.pressure_direction_combo, 2, 1, 1, 2)
@@ -2239,11 +2251,17 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
         self.pressure_watchdog.timeout.connect(self._expire_pressure_sample)
         self.pressure_watchdog.start(250)
 
+        self._build_pressure_feedback_controls(
+            layout, row + 4, lambda: (nidaqmx, tuple(DAQ_CHANNELS.values()), STATE_DIR))
+
         return g
 
     def _toggle_pressure_monitor(self, enabled):
+        if not enabled and self._pressure_feedback_busy():
+            self._stop_pressure_feedback(reason="압력 읽기 중단: 마지막 출력 유지")
         self.measured_pressure_a = self.measured_pressure_b = None
         self.pressure_sample_time = None
+        self.pressure_raw_sample = None
         if enabled:
             self.pressure_readback_label.setText(f"{DAQ_DEVICE}/ai0:1 연결 중…")
             self.pressure_worker = PressureMonitor(DAQ_DEVICE, self)
@@ -2267,12 +2285,21 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
         if not self.pressure_monitor_btn.isChecked():
             return
         self.pressure_sample_time = timestamp
+        self.pressure_raw_sample = (a, b, timestamp)
+        self.pressure_sample_id += 1
         self.measured_pressure_a, self.measured_pressure_b = pressure_kpa(a), pressure_kpa(b)
+        feedback = self.pressure_feedback_worker
+        if feedback is not None:
+            feedback.submit_sample(a, b, timestamp)
+            try:
+                self.measured_pressure_a, self.measured_pressure_b = feedback.controller.settings.pressures(a, b)
+            except PressureFault:
+                self.measured_pressure_a = self.measured_pressure_b = None
         def label(value, voltage):
-            return (f"{value:.1f} kPa ({voltage:.4f} V)" if value is not None
+            return (f"{value:.3f} kPa ({voltage:.4f} V)" if value is not None
                     else f"범위 밖 ({voltage:.4f} V)")
         pa, pb = self.measured_pressure_a, self.measured_pressure_b
-        delta = f"{pa - pb:.1f} kPa" if pa is not None and pb is not None else "—"
+        delta = f"{pa - pb:.3f} kPa" if pa is not None and pb is not None else "—"
         self.pressure_readback_label.setText(
             f"A (AI0): {label(pa, a)}\nB (AI1): {label(pb, b)}\nA−B: {delta}")
         self._expire_pressure_sample()
@@ -2284,6 +2311,8 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
             self.pressure_readback_label.setText("압력 데이터 지연: 실측값 저장 중단")
 
     def _pressure_failed(self, message):
+        if self._pressure_feedback_busy():
+            self._stop_pressure_feedback(reason="압력 읽기 오류: " + message, fault=True)
         self.measured_pressure_a = self.measured_pressure_b = None
         self.pressure_sample_time = None
         self.pressure_readback_label.setText(f"압력 읽기 오류: {message}")
@@ -2293,6 +2322,8 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
                 "error": message})
 
     def _pressure_finished(self):
+        if self._pressure_feedback_busy():
+            self._stop_pressure_feedback(reason="압력 읽기 예기치 않은 종료: 마지막 출력 유지", fault=True)
         worker = self.pressure_worker
         self.pressure_worker = None
         if worker is not None:
@@ -2314,35 +2345,127 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
         row = 0
 
         note = QLabel(
-            "PLL로 잠긴 상태에서 Plotter의 Frequency 신호를 감시하다가,\n"
-            "입자 통과로 인한 공진주파수 급강하(딥)를 감지하면 통과가\n"
-            "끝난 뒤 자동으로 공압 방향을 반전시켜 같은 입자를 반복\n"
-            "왕복시킵니다 (Katsikis et al. 방식). PLL 활성화 + Plotter\n"
-            "실행 중이어야 합니다."
+            "시작을 누르면 검출 대기 상태가 됩니다. 수동으로 압력을 조작할 수 있으며, "
+            "입자 통과가 확인되면 설정한 시간 뒤에 현재 적용된 두 채널의 출력 전압을 서로 바꿉니다. "
+            "PLL과 Plotter를 실행하고 실시간 검출에서 측정 모드를 선택하세요."
         )
         note.setStyleSheet("color: gray; font-size: 10px;")
         note.setWordWrap(True)
         layout.addWidget(note, row, 0, 1, 2)
         row += 1
 
-        shared_note = QLabel("기본 전압·전체 차압·시작 방향은 에어레귤레이터 설정을 사용합니다.\n자동 왕복 중에는 수동 적용을 사용할 수 없습니다.")
-        shared_note.setWordWrap(True)
-        layout.addWidget(shared_note, row, 0, 1, 2)
+        layout.addWidget(QLabel("← 검출 후 반전 대기 (s):"), row, 0)
+        self.pp_reversal_delay_spin = QDoubleSpinBox()
+        self.pp_reversal_delay_spin.setRange(0., ReversalDelayBalance.MAX_DELAY_S)
+        self.pp_reversal_delay_spin.setSingleStep(.1)
+        self.pp_reversal_delay_spin.setToolTip("방향별 설정을 끄면 이 대기 시간을 양방향에 사용합니다.")
+        layout.addWidget(self.pp_reversal_delay_spin, row, 1)
+        self._pingpong_reversal_timer = QTimer(self)
+        self._pingpong_reversal_timer.setSingleShot(True)
+        self._pingpong_reversal_timer.setTimerType(Qt.PreciseTimer)
+        self._pingpong_reversal_timer.timeout.connect(self._reverse_pingpong_pressure)
         row += 1
 
-        layout.addWidget(QLabel("딥 감지 임계값 (Hz):"), row, 0)
-        self.pp_threshold_spin = QDoubleSpinBox()
-        self.pp_threshold_spin.setRange(0.01, 10000)
-        self.pp_threshold_spin.setDecimals(3)
-        self.pp_threshold_spin.setValue(3.0)
-        layout.addWidget(self.pp_threshold_spin, row, 1)
+        self.pp_directional_delay_check = QCheckBox("반전 대기 시간을 방향별로 설정")
+        layout.addWidget(self.pp_directional_delay_check, row, 0, 1, 2)
         row += 1
+        layout.addWidget(QLabel("→ 검출 후 반전 대기 (s):"), row, 0)
+        self.pp_reverse_delay_spin = QDoubleSpinBox()
+        self.pp_reverse_delay_spin.setRange(0., ReversalDelayBalance.MAX_DELAY_S)
+        self.pp_reverse_delay_spin.setSingleStep(.1)
+        self.pp_reverse_delay_spin.setEnabled(False)
+        layout.addWidget(self.pp_reverse_delay_spin, row, 1)
+        row += 1
+
+        self.pp_delay_balance_check = QCheckBox("검출 간격 Δt로 반전 대기 자동 보정")
+        self.pp_delay_balance_check.setToolTip(
+            "← 검출부터 다음 → 검출까지와 → 검출부터 다음 ← 검출까지의 간격을 비교합니다. "
+            "왕복 3쌍마다 긴 간격을 시작한 방향의 대기를 줄이고 반대 방향의 대기를 늘립니다."
+        )
+        layout.addWidget(self.pp_delay_balance_check, row, 0, 1, 2)
+        row += 1
+        layout.addWidget(QLabel("방향당 최대 대기 보정 (s):"), row, 0)
+        self.pp_delay_limit_spin = QDoubleSpinBox()
+        self.pp_delay_limit_spin.setRange(.05, ReversalDelayBalance.MAX_DELAY_S)
+        self.pp_delay_limit_spin.setSingleStep(.25)
+        self.pp_delay_limit_spin.setValue(2.)
+        self.pp_delay_limit_spin.setEnabled(False)
+        layout.addWidget(self.pp_delay_limit_spin, row, 1)
+        row += 1
+        self.pp_delay_status = QLabel()
+        self.pp_delay_status.setWordWrap(True)
+        layout.addWidget(self.pp_delay_status, row, 0, 1, 2)
+        row += 1
+        self.pp_directional_delay_check.toggled.connect(self.pp_reverse_delay_spin.setEnabled)
+        self.pp_delay_balance_check.toggled.connect(self.pp_delay_limit_spin.setEnabled)
+        for check in (self.pp_directional_delay_check, self.pp_delay_balance_check):
+            check.toggled.connect(self._reset_pingpong_delay_balance)
+        for spin in (self.pp_reversal_delay_spin, self.pp_reverse_delay_spin, self.pp_delay_limit_spin):
+            spin.valueChanged.connect(self._reset_pingpong_delay_balance)
+        self._update_pingpong_delay_status()
 
         layout.addWidget(QLabel("반전 후 정착 대기 (s):"), row, 0)
         self.pp_settle_spin = QDoubleSpinBox()
         self.pp_settle_spin.setRange(0.0, 60.0)
         self.pp_settle_spin.setValue(1.0)
         layout.addWidget(self.pp_settle_spin, row, 1)
+        row += 1
+
+        layout.addWidget(QLabel("무검출 자동 정지 (s, 0=꺼짐)"), row, 0)
+        self.pp_idle_timeout_spin = QDoubleSpinBox()
+        self.pp_idle_timeout_spin.setRange(0., 3600.)
+        self.pp_idle_timeout_spin.setSingleStep(1.)
+        self.pp_idle_timeout_spin.setToolTip(
+            "첫 자동 반전 후 정착 시간이 끝나면 감시를 시작합니다. "
+            "설정 시간 동안 통과가 확정되지 않으면 두 출력을 0 V로 설정하고 Plotter를 정지합니다."
+        )
+        layout.addWidget(self.pp_idle_timeout_spin, row, 1)
+        self._pingpong_idle_timer = QTimer(self)
+        self._pingpong_idle_timer.setSingleShot(True)
+        self._pingpong_idle_timer.setTimerType(Qt.PreciseTimer)
+        self._pingpong_idle_timer.timeout.connect(self._on_pingpong_idle_timeout)
+        row += 1
+
+        self.pp_balance_check = QCheckBox("방향별 통과시간 자동 균형")
+        self.pp_balance_check.setToolTip(
+            "왕복 3쌍의 방향별 중앙값을 비교합니다. 평균 전압을 유지하면서 "
+            "느린 방향의 차동 전압을 높이고 빠른 방향은 낮춥니다."
+        )
+        layout.addWidget(self.pp_balance_check, row, 0, 1, 2)
+        row += 1
+        layout.addWidget(QLabel("자동 균형 시작값"), row, 0)
+        self.pp_balance_start_combo = QComboBox()
+        self.pp_balance_start_combo.addItem("0 V부터 시작", "zero")
+        self.pp_balance_start_combo.addItem("마지막 보정값 이어 쓰기", "resume")
+        self.pp_balance_start_combo.setToolTip(
+            "저장된 보정값은 첫 자동 반전부터 적용됩니다."
+        )
+        layout.addWidget(self.pp_balance_start_combo, row, 1)
+        row += 1
+        layout.addWidget(QLabel("차동 전압 보정값 (V)"), row, 0)
+        self.pp_saved_bias_spin = QDoubleSpinBox()
+        self.pp_saved_bias_spin.setDecimals(6)
+        bias_range = .4 * (MAX_DAQ_V - MIN_DAQ_V)
+        self.pp_saved_bias_spin.setRange(-bias_range, bias_range)
+        self.pp_saved_bias_spin.setSingleStep(.0001)
+        self.pp_saved_bias_spin.setToolTip(
+            "양수는 A→B 방향의 차동 전압을 높입니다. "
+            "이어 쓰기에서 현재 기준 전압의 보정 한도 내로 적용됩니다."
+        )
+        layout.addWidget(self.pp_saved_bias_spin, row, 1)
+        row += 1
+        self.pp_save_bias_btn = QPushButton("보정값 저장")
+        self.pp_save_bias_btn.clicked.connect(self._save_manual_pingpong_bias)
+        layout.addWidget(self.pp_save_bias_btn, row, 0, 1, 2)
+        row += 1
+        self.pp_saved_bias_label = QLabel()
+        self._update_saved_pingpong_bias_label()
+        layout.addWidget(self.pp_saved_bias_label, row, 0, 1, 2)
+        row += 1
+        self.pp_balance_status = QLabel()
+        self.pp_balance_status.setWordWrap(True)
+        self.pp_balance_check.toggled.connect(self._update_pingpong_balance_status)
+        layout.addWidget(self.pp_balance_status, row, 0, 1, 2)
         row += 1
 
         layout.addWidget(QLabel("목표 반복 횟수 (0=무한):"), row, 0)
@@ -2364,6 +2487,7 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
         row += 1
 
         self.pp_status_label = QLabel("상태: 대기 중")
+        self.pp_status_label.setWordWrap(True)
         self.pp_status_label.setStyleSheet("font-weight: bold;")
         layout.addWidget(self.pp_status_label, row, 0, 1, 2)
         row += 1
@@ -3206,6 +3330,8 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
                 self.start_plotter()
             self.tabs.setCurrentIndex(3 if self.live_particle_enabled.isChecked() else 2)
         else:
+            if self.pingpong_active:
+                self._disarm_pingpong()
             if self.pll_status_worker:
                 self.pll_status_worker.stop()
                 self.pll_status_worker.wait(1000)
@@ -3291,6 +3417,8 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
             actual_a = self.measured_pressure_a if self.measured_pressure_a is not None else np.nan
             actual_b = self.measured_pressure_b if self.measured_pressure_b is not None else np.nan
             pressure_source = "ITV0050 monitor / NI AI / nominal conversion"
+            if self._pressure_feedback_busy():
+                pressure_source += " + feedback session affine correction; accuracy unverified"
         try:
             temperature = float(self.metadata_temperature_edit.text())
         except ValueError:
@@ -3318,6 +3446,8 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
             "PLL_target_phase_deg": self.pll_setpoint_spin.value(),
             "Excitation_amplitude_Vpk": self.drive_v_spin.value(),
             "Software_smoothing": "None; raw samples are retained",
+            "Particle_detector_version": ALGORITHM_VERSION,
+            "Particle_detector_settings": json.dumps(self._particle_detector_settings()),
             "Plot_display_window_s": self.plotter_window_spin.value(),
             "Mounting_condition": self.metadata_mounting_edit.text().strip(),
             "Clamp_torque_contact": self.metadata_clamp_edit.text().strip(),
@@ -3337,6 +3467,8 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
             "Pressure_monitor_conversion": "kPa = 1 + (V - 1) * 899 / 4; valid 1..5 V; uncalibrated",
             "Pressure_monitor_logging": "Latest host reading (~5 Hz), repeated per received demod batch; not hardware synchronized; blank on error or age >1 s",
             "Pressure_monitor_events": [],
+            "Pressure_feedback": self._pressure_feedback_metadata(),
+            "Pressure_feedback_events": [],
             "Temperature_C": temperature,
             "Temperature_source": "manual input" if np.isfinite(temperature) else "not recorded",
             "Effective_travel_distance_mm": self.metadata_distance_spin.value(),
@@ -3356,6 +3488,7 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
         self._log_sample_index = 0
         self._recent_raw_dt_s = []
         self._last_raw_t = None
+        self.pingpong_accept_after_s = -np.inf
         self.plot_t, self.plot_R, self.plot_theta, self.plot_f, self.plot_x, self.plot_y = \
             [], [], [], [], [], []
         self.log_t, self.log_R, self.log_theta, self.log_f, self.log_x, self.log_y = \
@@ -3381,6 +3514,16 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
 
     def reset_live_particle_detector(self, *_args):
         """Clear live results and start a fresh particle-free calibration."""
+        metadata=getattr(self,'measurement_metadata',None)
+        if metadata and metadata.get('SessionID') and hasattr(self,'live_particle_profile_combo'):
+            metadata.setdefault('Particle_detector_history',[]).append(dict(
+                action='reset',time_s=float(self.analysis_t[-1]) if self.analysis_t else 0.,
+                settings=self._particle_detector_settings()))
+        self._cancel_pingpong_reversal()
+        self._clear_pingpong_delay_observations()
+        if self._pingpong_balance is not None:
+            self._pingpong_balance.clear_observations()
+            self._update_pingpong_balance_status()
         self.calibration_t, self.calibration_f = [], []
         self._calibration_sample_index = 0
         self.live_particle_generation += 1
@@ -3439,6 +3582,7 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
         if latest_t - self._last_live_analysis_t < 0.25:
             return
         self._last_live_analysis_t = latest_t
+        profile = self.live_particle_profile_combo.currentData()
         widths = (.03, .05, .10, .20)
         # Local depth fits the baseline from samples 0.25-0.55 s away.
         margin = .60
@@ -3455,14 +3599,22 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
             )
         else:
             segment_start = max(start_t, latest_t - 20.0)
+            if profile.startswith("mode"):
+                segment_start = max(segment_start,
+                                    self.live_particle_last_analyzed_s - PEAK_LOOKBACK_S)
             left = bisect_left(self.analysis_t, segment_start)
             time_s = np.asarray(self.analysis_t[left:], dtype=float)
             frequency_hz = np.asarray(self.analysis_f[left:], dtype=float)
             if len(time_s) < 30:
                 return
-            analyze_end = latest_t - margin
-            analyze_start = max(float(time_s[0]) + margin,
-                                self.live_particle_last_analyzed_s - 0.35)
+            if profile.startswith("mode"):
+                # Multi-peak detection uses each train's confirmation time and edge margin.
+                analyze_end = latest_t
+                analyze_start = self.live_particle_last_analyzed_s - .35
+            else:
+                analyze_end = latest_t - margin
+                analyze_start = max(float(time_s[0]) + margin,
+                                    self.live_particle_last_analyzed_s - .35)
             if analyze_end <= analyze_start:
                 return
             settings = ParticleSettings(
@@ -3474,12 +3626,21 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
             time_s, frequency_hz, settings, self.live_particle_thresholds,
             savgol={"enabled": self.live_savgol_enabled.isChecked(),
                     "window_ms": self.live_savgol_window_ms_spin.value(),
-                    "polyorder": self.live_savgol_order_spin.value()})
+                    "polyorder": self.live_savgol_order_spin.value()},
+            profile=profile, after_s=start_t + warmup)
         worker.generation = self.live_particle_generation
         worker.completed.connect(self.on_live_particle_analysis)
         worker.failed.connect(self.on_live_particle_failed)
         self.live_particle_worker = worker
         worker.start()
+
+    def _particle_detector_settings(self):
+        return dict(profile=self.live_particle_profile_combo.currentData(),
+                    blank_s=self.live_calibration_spin.value(),
+                    sigma_multiplier=self.live_sigma_spin.value(),floor_hz=self.live_floor_spin.value(),
+                    savgol_enabled=self.live_savgol_enabled.isChecked(),
+                    savgol_window_ms=self.live_savgol_window_ms_spin.value(),
+                    savgol_polyorder=self.live_savgol_order_spin.value(),sample_stride=0)
 
     def _read_initial_calibration(self, right_t):
         """Use the bounded first blank interval after the live logs roll."""
@@ -3493,6 +3654,12 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
             return
         if payload["mode"] == "calibration":
             self.live_particle_thresholds = payload["thresholds"]
+            self.measurement_metadata.setdefault('Particle_detector_history',[]).append(dict(
+                action='calibration',time_s=float(worker.time_s[-1]),
+                reference_start_s=worker.settings.reference_start,
+                reference_end_s=worker.settings.reference_end,
+                settings=self._particle_detector_settings(),thresholds=payload['thresholds'],
+                savgol_window_samples=payload.get('savgol_window_samples',0)))
             self.live_calibration_progress.setValue(100)
             self.live_calibration_progress.setFormat("blank 학습 완료 · 실시간 감시 중")
             self.live_state_value.setText("감시 중")
@@ -3501,21 +3668,25 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
             sg_ms = payload.get("savgol_effective_window_ms", 0)
             sg_text = (f" · SG {sg_window}표본 ≈ {sg_ms:.2f} ms" if sg_window else
                        " · SG 미적용" if self.live_savgol_enabled.isChecked() else "")
-            self.live_detector_status.setText(
-                f"검출 준비 완료 · short 깊이 기준 · 적용 문턱 {threshold_text:.3g} Hz{sg_text}"
-            )
+            status = ("검출 준비 완료 · 피크 돌출도 문턱 ≥ "
+                      if self.live_particle_profile_combo.currentData().startswith("mode") else
+                      "검출 준비 완료 · short 깊이 기준 · 적용 문턱 ")
+            self.live_detector_status.setText(f"{status}{threshold_text:.3g} Hz{sg_text}")
             return
 
         self.live_particle_last_analyzed_s = max(
             self.live_particle_last_analyzed_s, float(payload["analyze_end"]))
+        self.measurement_metadata.setdefault('Particle_detector_analysis_ends_s',[]).append(float(payload['analyze_end']))
         new_events = []
         for event in payload.get("events", []):
-            separation = .30 if event['family'] == 'short' else .80
+            multi_peak = event['family'].startswith('mode')
+            separation = PEAK_LOOKBACK_S if multi_peak else {'short': .30}.get(event['family'], .80)
             times = self._live_event_time_index()
             left, right = bisect_left(times, event['time_s']-separation), bisect_right(times, event['time_s']+separation)
             duplicate = any(
                 saved['family'] == event['family'] and
-                abs(saved['time_s'] - event['time_s']) < separation
+                (peak_trains_overlap(saved, event) if multi_peak else
+                 abs(saved['time_s'] - event['time_s']) < separation)
                 for saved in self.live_particle_events[left:right]
             )
             if duplicate:
@@ -3538,10 +3709,13 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
                 self.live_event_list.clear()
             for event in new_events:
                 number = bisect_left(self._live_event_times, event['time_s']) + 1
-                family = "SHORT" if event['family'] == 'short' else "WIDE"
+                multi_peak = event['family'].startswith('mode')
+                family = (f"{event['family'][4:]} PEAKS" if multi_peak else
+                          'SHORT' if event['family'] == 'short' else 'WIDE')
+                measure = "돌출도" if multi_peak else "깊이"
                 self.live_event_list.addItem(
                     f"● #{number:02d}  {event['time_s']:8.3f} s   "
-                    f"깊이 {event['depth_hz']:.4g} Hz   구간 {1000*event.get('duration_s',0):.0f} ms   {family}   "
+                    f"{measure} {event['depth_hz']:.4g} Hz   구간 {1000*event.get('duration_s',0):.0f} ms   {family}   "
                     f"S/N {event['reference_ratio']:.1f}×"
                 )
             # Keep the complete archive for CSV/camera, but bound the widget.
@@ -3557,11 +3731,14 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
         self.live_export_btn.setEnabled(bool(self.live_particle_events))
         self._update_live_particle_markers()
         self._send_camera_events(new_events)
+        self._handle_pingpong_events(new_events)
 
     def on_live_particle_failed(self, message):
         worker = self.sender()
         if getattr(worker, 'generation', -1) != self.live_particle_generation:
             return
+        self._cancel_pingpong_reversal()
+        self._clear_pingpong_delay_observations()
         self.live_state_value.setText("확인 필요")
         self.live_detector_status.setText(f"실시간 검출 일시 중단: {message}")
         self.live_detector_status.setStyleSheet("font-weight: 700; color: #b42318;")
@@ -3596,7 +3773,8 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
                   "width_s", "family", "reference_ratio", "detection_threshold_hz",
                   "local_max_jump_hz", "quality", "savgol_enabled", "savgol_window_length",
                   "savgol_polyorder", "savgol_window_samples", "savgol_effective_window_ms",
-                  "detected_at_local"]
+                  "detected_at_local", "peak_count", "peak_spacing_s", "confirmed_at_s",
+                  "first_peak_time_s", "last_peak_time_s", "peak_train_duration_s", "boundary_method"]
         try:
             with open(path, "w", newline="", encoding="utf-8-sig") as handle:
                 writer = csv.DictWriter(handle, fieldnames=fields, extrasaction='ignore')
@@ -3663,6 +3841,8 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
         self.plotter_worker.start()
 
     def stop_plotter(self):
+        if self.pingpong_active:
+            self._disarm_pingpong()
         if self.plotter_worker:
             self.plotter_worker.stop()
             self.plotter_worker.wait(1000)
@@ -3694,7 +3874,7 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
     def toggle_plotter_pause(self):
         if self.plotter_worker is None or not self.plotter_worker.isRunning():
             return
-        if self.pingpong_active:
+        if self.pingpong_active and not self.plotter_paused:
             QMessageBox.warning(self, "일시정지", "압력 자동 반전 중에는 일시정지할 수 없습니다. Ping-Pong을 먼저 중지하세요.")
             return
         if self.baseline_active:
@@ -3715,7 +3895,7 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
                 self.reset_live_particle_detector()
             else:
                 self.live_state_value.setText("감시 중")
-                self.live_detector_status.setText("Plotter 재개 · 새 표본 0.6초 확보 후 검출")
+                self.live_detector_status.setText("Plotter 재개 · 새 표본으로 검출 중")
         self._update_plotter_pause_ui(running=True)
 
     def start_baseline_test(self):
@@ -3735,14 +3915,12 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
         channels = list(DAQ_CHANNELS.values())
         a = float(self.pressure_commands.get(channels[0], 0.0))
         b = float(self.pressure_commands.get(channels[1], 0.0))
-        if self.pingpong_active:
-            direction = "A_to_B" if self.pingpong_forward else "B_to_A"
-            state = self.pingpong_state
-        elif abs(a - b) < 1e-12:
-            direction, state = "None", "Idle"
+        if self._pressure_feedback_busy():
+            direction = self._pressure_feedback_direction() or "Unknown"
+            state = "PressureFeedback_" + (self.pressure_feedback_result or {}).get("state", "STARTING")
         else:
-            direction = "A_to_B" if a > b else "B_to_A"
-            state = "Manual"
+            direction = "None" if abs(a - b) < 1e-12 else ("A_to_B" if a > b else "B_to_A")
+            state = "armed" if self.pingpong_active else ("Idle" if direction == "None" else "Manual")
         return a, b, direction, ("Baseline" if self.baseline_active else state)
 
     def on_plotter_stream_started(self, requested_rate_hz, actual_rate_hz):
@@ -3771,7 +3949,7 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
             analysis_stride=max(1, int(np.ceil(rate/4000))) if np.isfinite(rate) else 1,
             log_stride=max(1, int(np.ceil(rate*LIVE_LOG_WINDOW_S/LIVE_LOG_MAX_ROWS))) if np.isfinite(rate) else 1,
             target_phase=self.pll_setpoint_spin.value(),
-            pressure=None if self.pingpong_active else self._pressure_log_state())
+            pressure=self._pressure_log_state())
         try:
             for t, r, theta, f, x, y, poll_latency in batch:
                 row = self._record_plotter_sample(
@@ -3805,11 +3983,9 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
     def _record_plotter_sample(self, t, r, theta, f, x, y, locked, phase_error,
                                correction, demod_latency, pll_latency):
         self._camera_observe_sample(t)
-        if self.pingpong_active and not self.baseline_active:
-            self._pingpong_step(t, f)
         context = getattr(self, '_plotter_batch_context', None)
         pressure_a, pressure_b, flow_direction, switch_state = (
-            context['pressure'] if context and context['pressure'] is not None else self._pressure_log_state())
+            context['pressure'] if context else self._pressure_log_state())
         switch_event = int(self._switch_event_pending)
         self._switch_event_pending = False
 
@@ -3878,7 +4054,7 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
             pll_status_age, pressure_a, pressure_b, flow_direction,
             switch_state, switch_event, pa, pb, dp, self.temperature_c,
             demod_latency, pll_latency,
-        ]
+        ] + self._pressure_feedback_raw_fields()
 
     def _trim_live_logs(self, latest_t):
         self._ensure_live_buffers()
@@ -4476,7 +4652,10 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
         except ValueError as exc:
             self.pressure_preview_label.setText(str(exc))
 
-    def _write_pressure_pair(self, a, b):
+    def _write_pressure_pair(self, a, b, *, pingpong_reversal=False, show_daq_error=True):
+        if self._pressure_feedback_busy():
+            self.pressure_feedback_status.setText("차압 자동 제어가 AO 사용 중입니다. 보정을 해제하거나 0 V를 누르세요.")
+            return False
         values = [float(a), float(b)]
         if not all(np.isfinite(v) and MIN_DAQ_V <= v <= MAX_DAQ_V for v in values):
             QMessageBox.warning(self, "압력 설정", "출력 전압은 유한한 0–10 V 값이어야 합니다.")
@@ -4489,40 +4668,61 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
                         task.ao_channels.add_ao_voltage_chan(channel, min_val=MIN_DAQ_V, max_val=MAX_DAQ_V)
                     task.write(values, auto_start=True)
         except Exception as exc:
-            QMessageBox.critical(self, "DAQ 오류", str(exc))
+            self.pressure_output_verified = False
+            if show_daq_error:
+                QMessageBox.critical(self, "DAQ 오류", str(exc))
+            else:
+                print(f"DAQ output write failed: {exc}", file=sys.stderr)
             return False
+        if self.pingpong_active and any(self.pressure_commands[ch] != v for ch, v in zip(channels, values)):
+            # Delayed detections from the previous pressure setting cannot reverse the new setting.
+            self._cancel_pingpong_reversal()
+            self.pingpong_accept_after_s = max(self.pingpong_accept_after_s, self._pingpong_latest_sample_s())
+            if not pingpong_reversal:
+                self._reset_pingpong_delay_balance()
+                if self.pp_balance_check.isChecked() or self.pp_delay_balance_check.isChecked():
+                    self.pingpong_accept_after_s = max(
+                        self.pingpong_accept_after_s,
+                        self._pingpong_latest_sample_s() + self.pp_settle_spin.value())
+                if self.pp_balance_check.isChecked():
+                    self._pingpong_balance = None
+                    self._update_pingpong_balance_status()
         self.pressure_commands.update(zip(channels, values))
+        if not pingpong_reversal:
+            self._pingpong_output_reference = None
+        self.pressure_output_verified = nidaqmx is not None
         suffix = " (DAQ 미연결: 명령만 기록)" if nidaqmx is None else ""
         self.pressure_applied_label.setText(f"현재 명령: AO0 {a:.3f} V / AO1 {b:.3f} V{suffix}")
         self._switch_event_pending = True
         return True
 
     def _apply_manual_pressure(self):
-        if self.pingpong_active:
-            return
         try:
             values = self._pressure_pair()
         except ValueError as exc:
             QMessageBox.warning(self, "압력 설정", str(exc))
             return
-        self._write_pressure_pair(*values)
+        if self._write_pressure_pair(*values) and self.pingpong_active and self._pending_pingpong_event is None:
+            self.pp_status_label.setText("상태: 입자 통과 대기")
 
     def zero_daq_channels(self):
+        if self._pressure_feedback_busy():
+            return self._stop_pressure_feedback(zero=True, reason="두 채널 0 V 요청")
         if self.pingpong_active:
-            self.stop_pingpong()
-            return
+            return self.stop_pingpong()
         return self._write_pressure_pair(0.0, 0.0)
 
     # --- Ping-Pong particle repeat-measurement ---
-    # Driven off the Plotter's own live Frequency stream
-    # (_record_plotter_sample calls _pingpong_step for every buffered sample).
-    # State machine:
-    #   baseline -> transit (dip detected) -> settling (dwell) -> baseline
-    # On each baseline->settling->baseline cycle the DAQ pressure direction
-    # is reversed, sending the same particle back through the tube -- the
-    # same "detect at tube end, reverse pressure" method as Katsikis et al.
+    def _pingpong_latest_sample_s(self):
+        # Include samples already acquired by the worker but still queued for the GUI.
+        worker_t = getattr(self.plotter_worker, 'latest_sample_s', None)
+        return max((t for t in (self._last_raw_t, worker_t) if t is not None), default=-np.inf)
+
     def start_pingpong(self):
-        if not self.hf:
+        if self.pingpong_active or self._auto_busy():
+            return
+        if self._pressure_feedback_busy():
+            QMessageBox.warning(self, "차압 자동 유지", "고정 방향 차압 자동 유지를 먼저 해제하세요.")
             return
         if self.baseline_active:
             QMessageBox.warning(
@@ -4530,111 +4730,240 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
                 "Baseline 테스트 중에는 입자 감지와 자동 공압 전환을 실행할 수 없습니다. 먼저 Baseline 테스트를 중지하세요.",
             )
             return
-        if self.plotter_worker is None or not self.plotter_worker.isRunning():
-            self.start_plotter()
-        if not self.pll_enable_btn.isChecked():
-            QMessageBox.warning(
-                self, "PLL 확인",
-                "PLL이 잠겨있지 않으면 Frequency가 고정되어 딥을 감지할 수 없습니다.\n"
-                "PLL을 먼저 활성화하는 것을 권장합니다. 일단 계속 진행합니다."
-            )
 
-        self.pingpong_state = "baseline"
-        self.pingpong_baseline_f = None
-        self.pingpong_transit_start_t = None
-        self.pingpong_transit_min_f = None
-        self.pingpong_forward = True
+        self.pingpong_accept_after_s = self._pingpong_latest_sample_s()
         self.pingpong_cycle_count = 0
-        self.pingpong_settle_until_t = None
-        self.pingpong_events = []
+        self._pingpong_balance = None
+        self.pingpong_events.clear()
         self.pp_event_list.clear()
         self.pingpong_markers.setData([], [])
-
-        if not self._pingpong_apply_direction(
-                forward=self.pressure_direction_combo.currentIndex() == 0):
-            return
         self.pingpong_active = True
-        self.pressure_apply_btn.setEnabled(False)
-        self.pp_base_v_spin.setEnabled(False)
-        self.pp_delta_v_spin.setEnabled(False)
-        self.pressure_direction_combo.setEnabled(False)
+        self._reset_pingpong_delay_balance()
+        self.pp_balance_check.setEnabled(False)
+        self.pp_balance_start_combo.setEnabled(False)
+        self.pp_saved_bias_spin.setEnabled(False)
+        self.pp_save_bias_btn.setEnabled(False)
+        self.pp_idle_timeout_spin.setEnabled(False)
+        self._update_pingpong_balance_status()
         self.pp_start_btn.setEnabled(False)
         self.pp_stop_btn.setEnabled(True)
-        self.pp_status_label.setText("상태: 기준선 수집 중...")
-        self.tabs.setCurrentIndex(3 if self.live_particle_enabled.isChecked() else 2)
+        self.pp_status_label.setText("상태: 입자 통과 대기")
 
-    def stop_pingpong(self):
+    def _cancel_pingpong_reversal(self, *, restart_idle=True):
+        if self._pending_pingpong_event is not None:
+            self._pingpong_reversal_timer.stop()
+            self._pending_pingpong_event = None
+            self.pp_status_label.setText("상태: 입자 통과 대기")
+            if restart_idle:
+                self._restart_pingpong_idle_timer()
+
+    def _disarm_pingpong(self):
         self.pingpong_active = False
-        self.pressure_apply_btn.setEnabled(True)
-        self.pp_base_v_spin.setEnabled(True)
-        self.pp_delta_v_spin.setEnabled(True)
-        self.pressure_direction_combo.setEnabled(True)
+        self._cancel_pingpong_reversal()
+        self._reset_pingpong_delay_balance()
+        self._pingpong_idle_timer.stop()
+        self.pp_balance_check.setEnabled(True)
+        self.pp_balance_start_combo.setEnabled(True)
+        self.pp_saved_bias_spin.setEnabled(True)
+        self.pp_save_bias_btn.setEnabled(True)
+        self.pp_idle_timeout_spin.setEnabled(True)
         self.pp_start_btn.setEnabled(True)
         self.pp_stop_btn.setEnabled(False)
         self.pp_status_label.setText(f"상태: 정지됨 (총 {self.pingpong_cycle_count}회 반복)")
-        self.zero_daq_channels()
 
-    def _pingpong_apply_direction(self, forward):
-        try:
-            values = self._pressure_pair(forward)
-        except ValueError as exc:
-            QMessageBox.warning(self, "압력 설정", str(exc))
-            return False
-        if not self._write_pressure_pair(*values):
-            return False
-        self.pingpong_forward = forward
-        self._last_flow_direction = "A_to_B" if forward else "B_to_A"
-        return True
+    def stop_pingpong(self):
+        self._disarm_pingpong()
+        return self.zero_daq_channels()
 
-    def _pingpong_step(self, t, f):
-        threshold = self.pp_threshold_spin.value()
-        settle_time = self.pp_settle_spin.value()
-        max_cycles = self.pp_max_cycles_spin.value()
+    def _restart_pingpong_idle_timer(self, settle_s=0.):
+        timeout_s = self.pp_idle_timeout_spin.value()
+        if self.pingpong_active and self.pingpong_cycle_count and timeout_s > 0:
+            self._pingpong_idle_timer.start(round(1000 * (timeout_s + settle_s)))
 
-        if self.pingpong_state == "baseline":
-            if self.pingpong_baseline_f is None:
-                self.pingpong_baseline_f = f
+    def _on_pingpong_idle_timeout(self):
+        if not self.pingpong_active or not self.pingpong_cycle_count or self._pending_pingpong_event is not None:
+            return
+        timeout_s = self.pp_idle_timeout_spin.value()
+        self._disarm_pingpong()
+        output_zeroed = self._write_pressure_pair(0., 0., show_daq_error=False) and self.pressure_output_verified
+        self.measurement_metadata["PingPong_stop_reason"] = "particle_detection_timeout"
+        self.measurement_metadata["PingPong_idle_timeout_s"] = timeout_s
+        self.measurement_metadata["PingPong_zero_output_succeeded"] = output_zeroed
+        self.stop_plotter()
+        status = ("상태: 무검출 자동 정지 · 출력 0 V" if output_zeroed else
+                  "상태: 무검출 자동 정지 · 0 V 출력 실패")
+        self.pp_status_label.setText(status)
+
+    def _pingpong_can_reverse(self):
+        return (self.pingpong_active and not self.baseline_active and not self.plotter_paused
+                and self._last_raw_t is not None and self.pll_enable_btn.isChecked()
+                and self.live_particle_enabled.isChecked()
+                and self.plotter_worker and self.plotter_worker.isRunning())
+
+    def _handle_pingpong_events(self, events):
+        if not events or self._pending_pingpong_event is not None or not self._pingpong_can_reverse():
+            return
+        profile = self.live_particle_profile_combo.currentData()
+        if not profile.startswith("mode"):
+            return
+        event = next((event for event in events if event['family'] == profile
+                      and event.get('first_peak_time_s',event['event_start_s']) > self.pingpong_accept_after_s), None)
+        if event is None:
+            return
+        a, b = (self.pressure_commands[channel] for channel in DAQ_CHANNELS.values())
+        if not self.pressure_output_verified or abs(a - b) < 1e-12:
+            self.pp_status_label.setText("상태: 에어레귤레이터에서 차압을 적용하세요.")
+            return
+        left = bisect_left(self.analysis_t, event['event_start_s'])
+        right = bisect_right(self.analysis_t, event['event_end_s'])
+        min_f = min(self.analysis_f[left:right], default=event['frequency_hz'])
+        entry = (event['time_s'], min_f, event['depth_hz'], event['duration_s'])
+        delay_s = self._pingpong_delay_s(a > b)
+        self._pending_pingpong_event = (entry, delay_s)
+        self._pingpong_idle_timer.stop()
+        if delay_s:
+            self._pingpong_reversal_timer.start(round(delay_s * 1000))
+            self.pp_status_label.setText(f"상태: 압력 반전까지 {delay_s:g} s 대기")
+        else:
+            self._reverse_pingpong_pressure()
+
+    def _reverse_pingpong_pressure(self):
+        pending = self._pending_pingpong_event
+        if pending is None:
+            return
+        entry, delay_s = pending
+        self._cancel_pingpong_reversal(restart_idle=False)
+        if not self._pingpong_can_reverse():
+            self._clear_pingpong_delay_observations()
+            self._restart_pingpong_idle_timer()
+            return
+        a, b = (self.pressure_commands[channel] for channel in DAQ_CHANNELS.values())
+        if not self.pressure_output_verified or abs(a - b) < 1e-12:
+            self._clear_pingpong_delay_observations()
+            self._restart_pingpong_idle_timer()
+            return
+        learned_bias = None
+        if self.pp_balance_check.isChecked():
+            nominal_pair = (a, b)
+            if self._pingpong_balance is None:
+                if self._pingpong_output_reference is not None:
+                    previous_output, previous_nominal = self._pingpong_output_reference
+                    if previous_output == (a, b):
+                        nominal_pair = previous_nominal
+                resume = self.pp_balance_start_combo.currentData() == "resume"
+                seed = (self._saved_pingpong_bias_v or 0.) if resume else 0.
+                self._pingpong_balance = TransitBalance(*nominal_pair, MIN_DAQ_V, MAX_DAQ_V, seed)
+            balance = self._pingpong_balance
+            prior = balance.bias_v
+            if np.allclose((a, b), balance.output_pair(a > b), rtol=0., atol=1e-9):
+                next_pair = balance.next_pair(a > b, entry[3])
+                if balance.bias_v != prior:
+                    learned_bias = balance.bias_v
             else:
-                # Slow-moving average so a fast dip can't drag the baseline
-                # down with it (baseline is held frozen during transit/settling).
-                self.pingpong_baseline_f = 0.98 * self.pingpong_baseline_f + 0.02 * f
+                # This transit began under a different bias, so only use it to reverse.
+                next_pair = balance.output_pair(b > a)
+            nominal_pair = (balance.base_v + balance.delta_v / 2,
+                            balance.base_v - balance.delta_v / 2)
+        else:
+            next_pair = (b, a)
+        if not self._write_pressure_pair(*next_pair, pingpong_reversal=True):
+            self.stop_pingpong()
+            return
+        self._pingpong_output_reference = (
+            (next_pair, nominal_pair) if self.pp_balance_check.isChecked() else None)
+        if learned_bias is not None:
+            self._persist_pingpong_bias(learned_bias)
 
-            if self.pingpong_baseline_f - f > threshold:
-                self.pingpong_state = "transit"
-                self.pingpong_transit_start_t = t
-                self.pingpong_transit_min_f = f
-                self.pp_status_label.setText(f"상태: 입자 통과 감지됨 (사이클 {self.pingpong_cycle_count})")
+        # Ignore transits that began before the pressure settled after reversal.
+        settle_s = self.pp_settle_spin.value()
+        self.pingpong_accept_after_s = self._pingpong_latest_sample_s() + settle_s
+        self.pingpong_cycle_count += 1
+        self._restart_pingpong_idle_timer(settle_s)
+        direction = "A_to_B" if a > b else "B_to_A"
+        bias = self._pingpong_balance.bias_v if self._pingpong_balance is not None else 0.
+        timing = self._pingpong_delay_balance
+        interval_s = timing.record(a > b, entry[0])
+        self.pingpong_events.append((*entry, direction, a, b, *next_pair, bias, interval_s, delay_s))
+        self._add_pingpong_event(*entry, direction=direction, interval_s=interval_s, delay_s=delay_s)
+        self._update_pingpong_delay_status()
+        self._update_pingpong_balance_status()
+        direction_txt = "←" if b > a else "→"
+        self.pp_status_label.setText(f"상태: 반전 완료 ({direction_txt}), 총 {self.pingpong_cycle_count}회")
+        max_cycles = self.pp_max_cycles_spin.value()
+        if 0 < max_cycles <= self.pingpong_cycle_count:
+            self.stop_pingpong()
+            self.pp_status_label.setText(f"상태: 목표 반복 횟수({max_cycles}) 도달, 정지됨")
 
-        elif self.pingpong_state == "transit":
-            self.pingpong_transit_min_f = min(self.pingpong_transit_min_f, f)
-            if self.pingpong_baseline_f - f < threshold * 0.5:
-                duration = t - self.pingpong_transit_start_t
-                depth = self.pingpong_baseline_f - self.pingpong_transit_min_f
-                event_t = (self.pingpong_transit_start_t + t) / 2.0
-                self.pingpong_events.append((event_t, self.pingpong_transit_min_f, depth, duration))
-                self._add_pingpong_event(event_t, self.pingpong_transit_min_f, depth, duration)
-                self.pingpong_state = "settling"
-                self.pingpong_settle_until_t = t + settle_time
-                self.pp_status_label.setText(
-                    f"상태: 통과 완료 (깊이 {depth:.3g} Hz, {duration:.2f}s) — 반전 대기 중"
-                )
+    def _save_manual_pingpong_bias(self):
+        if not self.pingpong_active:
+            self._persist_pingpong_bias(self.pp_saved_bias_spin.value())
 
-        elif self.pingpong_state == "settling":
-            if t >= self.pingpong_settle_until_t:
-                if not self._pingpong_apply_direction(forward=not self.pingpong_forward):
-                    self.stop_pingpong()
-                    return
-                self.pingpong_cycle_count += 1
-                self.pingpong_state = "baseline"
-                direction_txt = "→" if self.pingpong_forward else "←"
-                self.pp_status_label.setText(f"상태: 반전 완료 ({direction_txt}), 총 {self.pingpong_cycle_count}회")
-                if max_cycles > 0 and self.pingpong_cycle_count >= max_cycles:
-                    self.stop_pingpong()
-                    self.pp_status_label.setText(f"상태: 목표 반복 횟수({max_cycles}) 도달, 정지됨")
+    def _persist_pingpong_bias(self, bias_v):
+        previous = self._saved_pingpong_bias_v
+        self._saved_pingpong_bias_v = bias_v
+        try:
+            self._save_last_settings()
+        except OSError as exc:
+            self._saved_pingpong_bias_v = previous
+            self.pp_saved_bias_label.setText("보정값 저장 실패")
+            print(f"Ping-Pong bias could not be saved: {exc}", file=sys.stderr)
+        else:
+            self._update_saved_pingpong_bias_label()
 
-    def _add_pingpong_event(self, t, min_f, depth, duration):
+    def _update_saved_pingpong_bias_label(self):
+        bias = self._saved_pingpong_bias_v
+        self.pp_saved_bias_spin.setValue(0. if bias is None else bias)
+        self.pp_saved_bias_label.setText("저장된 보정값 없음" if bias is None else
+                                         f"마지막 저장 보정값 {bias:+.6f} V")
+
+    def _update_pingpong_balance_status(self):
+        balance = self._pingpong_balance
+        if not self.pp_balance_check.isChecked() or (balance is None and not self.pingpong_active):
+            self.pp_balance_status.clear()
+        elif balance is None or balance.comparison is None:
+            self.pp_balance_status.setText("자동 균형: 왕복 3쌍 수집 중")
+        else:
+            ab, ba = balance.comparison
+            limit = " · 보정 한도 도달" if abs(balance.bias_v) >= balance.bias_limit_v else ""
+            self.pp_balance_status.setText(
+                f"통과시간 중앙값: A→B {ab:.3f} s / B→A {ba:.3f} s · "
+                f"차동 전압 보정 {balance.bias_v:+.4f} V{limit}")
+
+    def _reset_pingpong_delay_balance(self, *_):
+        limit_s = self.pp_delay_limit_spin.value() if self.pp_delay_balance_check.isChecked() else 0.
+        self._pingpong_delay_balance = ReversalDelayBalance(limit_s) if self.pingpong_active else None
+        self._update_pingpong_delay_status()
+
+    def _clear_pingpong_delay_observations(self):
+        if self._pingpong_delay_balance is not None:
+            self._pingpong_delay_balance.clear_observations()
+            self._update_pingpong_delay_status()
+
+    def _pingpong_delay_s(self, forward):
+        spin = (self.pp_reverse_delay_spin if not forward and self.pp_directional_delay_check.isChecked()
+                else self.pp_reversal_delay_spin)
+        timing = self._pingpong_delay_balance
+        return spin.value() if timing is None else timing.delay(forward, spin.value())
+
+    def _update_pingpong_delay_status(self):
+        timing = self._pingpong_delay_balance
+        text = f"반전 대기: ← {self._pingpong_delay_s(True):.2f} s / → {self._pingpong_delay_s(False):.2f} s"
+        if timing is not None and timing.max_correction_s:
+            if timing.comparison is None:
+                text += "\n검출 간격 Δt: 왕복 3쌍 수집 중"
+            else:
+                ab, ba = timing.comparison
+                text += f"\n검출 간격 중앙값: ← 후 {ab:.2f} s / → 후 {ba:.2f} s"
+                if abs(timing.correction_s) >= timing.max_correction_s:
+                    text += " · 보정 한도 도달"
+        self.pp_delay_status.setText(text)
+
+    def _add_pingpong_event(self, t, min_f, depth, duration, *, direction, interval_s, delay_s):
         n = len(self.pingpong_events)
-        item = QListWidgetItem(f"#{n}  t={t:.2f}s  깊이={depth:.4g}Hz  통과시간={duration:.2f}s")
+        arrow = "←" if direction == "A_to_B" else "→"
+        interval = "—" if interval_s is None else f"{interval_s:.2f}s"
+        item = QListWidgetItem(f"#{n}  {arrow}  t={t:.2f}s  Δt={interval}  돌출도={depth:.4g}Hz  "
+                               f"통과시간={duration:.2f}s  반전 대기={delay_s:.2f}s")
         self.pp_event_list.addItem(item)
         self.pp_event_list.scrollToBottom()
         xs = [e[0] for e in self.pingpong_events]
@@ -4652,15 +4981,18 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
         try:
             with open(path, "w", newline="", encoding="utf-8-sig") as f:
                 writer = csv.writer(f)
-                writer.writerow(["Event_index", "Time_s", "Min_Frequency_Hz", "Depth_Hz", "Duration_s"])
-                for i, (t, min_f, depth, dur) in enumerate(self.pingpong_events, 1):
-                    writer.writerow([i, t, min_f, depth, dur])
+                writer.writerow(["Event_index", "Time_s", "Min_Frequency_Hz", "Depth_Hz", "Duration_s",
+                                 "FlowDirection", "AO0_V", "AO1_V", "Next_AO0_V", "Next_AO1_V",
+                                 "DifferentialBias_V", "DetectionInterval_s", "ReversalDelay_s"])
+                for i, event in enumerate(self.pingpong_events, 1):
+                    writer.writerow([i, *event])
             QMessageBox.information(self, "저장 완료", f"저장됨: {path}\n({len(self.pingpong_events)} 이벤트)")
         except Exception as e:
             QMessageBox.critical(self, "저장 오류", str(e))
 
     # --- emergency stop ---
     def emergency_stop(self):
+        self._stop_pressure_feedback(zero=True, reason="긴급 정지")
         response = getattr(self, "hf2_response_worker", None)
         if response and response.isRunning():
             self.hf2_step_restart_plotter = False
@@ -4670,9 +5002,8 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
         self.pp_base_v_spin.setEnabled(True)
         self.pp_delta_v_spin.setEnabled(True)
         self.pressure_direction_combo.setEnabled(True)
-        self.pingpong_active = False
-        self.pp_start_btn.setEnabled(True)
-        self.pp_stop_btn.setEnabled(False)
+        if self.pingpong_active:
+            self._disarm_pingpong()
         if self.sweep_worker:
             self.sweep_worker.stop()
         if self.pll_status_worker:
@@ -4703,6 +5034,9 @@ class MainWindow(CameraLinkMixin, HF2FeaturesMixin, QMainWindow):
 
     # --- cleanup ---
     def closeEvent(self, event):
+        if not self._stop_pressure_feedback(zero=True, reason="프로그램 종료") and self._pressure_feedback_busy():
+            event.ignore()
+            return
         response = getattr(self, "hf2_response_worker", None)
         if response and response.isRunning():
             self.hf2_step_restart_plotter = False

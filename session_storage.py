@@ -16,6 +16,8 @@ RAW_COLUMNS = [
     "PressureCommand_A_V", "PressureCommand_B_V", "FlowDirection", "SwitchState", "SwitchEvent",
     "MeasuredPressure_A_kPa", "MeasuredPressure_B_kPa", "MeasuredDifferentialPressure_kPa",
     "Temperature_C", "DemodReadLatency_s", "PLLReadLatency_s",
+    "PressureControlMode", "PressureTargetDifferential_kPa", "PressureControlState",
+    "PressureSampleAge_s", "PressureSampleID", "PressureControlLog",
 ]
 
 

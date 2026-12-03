@@ -1,2 +1,0 @@
-﻿id,drive,repeat,status,stage,f0_hz,q,detrended_std_hz,raw_std_hz,drift_hz_per_s,allan_tau_s,allan_hz,samples,host_delivery_rate_hz,jump_count,delay_strategy,amplitude_peak_confirmed,tracking_ready,error,quality_note,folder
-1,0.6,1,complete,complete,48249.10138268024,93.30441143378272,0.10732910145997185,0.3400994065290044,-0.018632236428777697,0.10000000000000002,0.014616740339555293,750000,12497.867030693427,0,error_zero,False,True,,,run_0001

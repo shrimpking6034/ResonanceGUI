@@ -1,0 +1,1416 @@
+[
+  {
+    "source": "fpga_delay_peak_20261028_110003_250750.json",
+    "expected": "computed",
+    "samples": [
+      {
+        "elapsed_s": 3.0,
+        "amplitude_counts": 295668089.0,
+        "amplitude_uncertainty_counts": 32.75
+      },
+      {
+        "elapsed_s": 4.547000000020489,
+        "amplitude_counts": 295668054.0,
+        "amplitude_uncertainty_counts": 4300.75
+      },
+      {
+        "elapsed_s": 6.062000000034459,
+        "amplitude_counts": 295672370.25,
+        "amplitude_uncertainty_counts": 6311.428199999999
+      },
+      {
+        "elapsed_s": 7.609000000054948,
+        "amplitude_counts": 295668227.75,
+        "amplitude_uncertainty_counts": 4306.5
+      },
+      {
+        "elapsed_s": 9.156000000075437,
+        "amplitude_counts": 295689560.0,
+        "amplitude_uncertainty_counts": 6344.0454
+      },
+      {
+        "elapsed_s": 10.687000000034459,
+        "amplitude_counts": 295676673.75,
+        "amplitude_uncertainty_counts": 4299.75
+      },
+      {
+        "elapsed_s": 12.219000000040978,
+        "amplitude_counts": 295689569.0,
+        "amplitude_uncertainty_counts": 6324.030299999999
+      },
+      {
+        "elapsed_s": 13.76500000001397,
+        "amplitude_counts": 295680937.75,
+        "amplitude_uncertainty_counts": 6366.655049999999
+      },
+      {
+        "elapsed_s": 15.328000000095926,
+        "amplitude_counts": 295702420.0,
+        "amplitude_uncertainty_counts": 4322.75
+      },
+      {
+        "elapsed_s": 16.859000000054948,
+        "amplitude_counts": 295711016.75,
+        "amplitude_uncertainty_counts": 4301.75
+      },
+      {
+        "elapsed_s": 18.406000000075437,
+        "amplitude_counts": 295702443.75,
+        "amplitude_uncertainty_counts": 4283.5
+      },
+      {
+        "elapsed_s": 19.953000000095926,
+        "amplitude_counts": 295685268.75,
+        "amplitude_uncertainty_counts": 31.5
+      },
+      {
+        "elapsed_s": 21.51500000001397,
+        "amplitude_counts": 295685253.0,
+        "amplitude_uncertainty_counts": 26.0
+      },
+      {
+        "elapsed_s": 23.04700000002049,
+        "amplitude_counts": 295676701.5,
+        "amplitude_uncertainty_counts": 4310.75
+      },
+      {
+        "elapsed_s": 24.594000000040978,
+        "amplitude_counts": 295676632.5,
+        "amplitude_uncertainty_counts": 4295.0
+      },
+      {
+        "elapsed_s": 26.125,
+        "amplitude_counts": 295676671.25,
+        "amplitude_uncertainty_counts": 32.25
+      },
+      {
+        "elapsed_s": 27.67200000002049,
+        "amplitude_counts": 295672368.25,
+        "amplitude_uncertainty_counts": 6361.46595
+      },
+      {
+        "elapsed_s": 29.234000000054948,
+        "amplitude_counts": 295668050.5,
+        "amplitude_uncertainty_counts": 31.0
+      },
+      {
+        "elapsed_s": 30.79700000002049,
+        "amplitude_counts": 295659495.5,
+        "amplitude_uncertainty_counts": 71.9061
+      }
+    ],
+    "scan_duration_s": 34.656
+  },
+  {
+    "source": "fpga_delay_peak_20261028_192058_044792.json",
+    "expected": "computed",
+    "samples": [
+      {
+        "elapsed_s": 2.9530000000959262,
+        "amplitude_counts": 23409.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 4.5,
+        "amplitude_counts": 23409.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 6.031000000075437,
+        "amplitude_counts": 23409.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 7.547000000020489,
+        "amplitude_counts": 23409.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 9.078000000095926,
+        "amplitude_counts": 23409.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 10.609000000054948,
+        "amplitude_counts": 23409.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 12.156000000075437,
+        "amplitude_counts": 23409.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 13.687000000034459,
+        "amplitude_counts": 23409.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 15.219000000040978,
+        "amplitude_counts": 23409.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 16.75,
+        "amplitude_counts": 23409.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 18.281000000075437,
+        "amplitude_counts": 23409.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 19.81200000003446,
+        "amplitude_counts": 23409.0,
+        "amplitude_uncertainty_counts": 38.0
+      },
+      {
+        "elapsed_s": 21.359000000054948,
+        "amplitude_counts": 23371.25,
+        "amplitude_uncertainty_counts": 55.968149999999994
+      },
+      {
+        "elapsed_s": 22.875,
+        "amplitude_counts": 23409.0,
+        "amplitude_uncertainty_counts": 38.0
+      },
+      {
+        "elapsed_s": 24.42200000002049,
+        "amplitude_counts": 23371.25,
+        "amplitude_uncertainty_counts": 55.968149999999994
+      },
+      {
+        "elapsed_s": 25.984000000054948,
+        "amplitude_counts": 23409.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 27.51500000001397,
+        "amplitude_counts": 23409.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 29.04700000002049,
+        "amplitude_counts": 23409.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 30.594000000040978,
+        "amplitude_counts": 23409.0,
+        "amplitude_uncertainty_counts": 0.0
+      }
+    ],
+    "scan_duration_s": 34.656
+  },
+  {
+    "source": "fpga_delay_peak_20261028_192341_022620.json",
+    "expected": "computed",
+    "samples": [
+      {
+        "elapsed_s": 2.969000000040978,
+        "amplitude_counts": 23294.0,
+        "amplitude_uncertainty_counts": 56.3388
+      },
+      {
+        "elapsed_s": 4.5,
+        "amplitude_counts": 23294.5,
+        "amplitude_uncertainty_counts": 55.5975
+      },
+      {
+        "elapsed_s": 6.030999999959022,
+        "amplitude_counts": 23332.0,
+        "amplitude_uncertainty_counts": 37.0
+      },
+      {
+        "elapsed_s": 7.577999999979511,
+        "amplitude_counts": 23332.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 9.094000000040978,
+        "amplitude_counts": 23332.0,
+        "amplitude_uncertainty_counts": 37.0
+      },
+      {
+        "elapsed_s": 10.625,
+        "amplitude_counts": 23332.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 12.155999999959022,
+        "amplitude_counts": 23332.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 13.687999999965541,
+        "amplitude_counts": 23332.0,
+        "amplitude_uncertainty_counts": 37.5
+      },
+      {
+        "elapsed_s": 15.219000000040978,
+        "amplitude_counts": 23332.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 16.75,
+        "amplitude_counts": 23257.75,
+        "amplitude_uncertainty_counts": 38.0
+      },
+      {
+        "elapsed_s": 18.29700000002049,
+        "amplitude_counts": 23332.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 19.844000000040978,
+        "amplitude_counts": 23332.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 21.35999999998603,
+        "amplitude_counts": 23332.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 22.92200000002049,
+        "amplitude_counts": 23332.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 24.45299999997951,
+        "amplitude_counts": 23332.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 26.0,
+        "amplitude_counts": 23332.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 27.530999999959022,
+        "amplitude_counts": 23332.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 29.04700000002049,
+        "amplitude_counts": 23332.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 30.594000000040978,
+        "amplitude_counts": 23332.0,
+        "amplitude_uncertainty_counts": 0.0
+      }
+    ],
+    "scan_duration_s": 34.656
+  },
+  {
+    "source": "fpga_delay_peak_20261028_195303_008977.json",
+    "expected": "computed",
+    "samples": [
+      {
+        "elapsed_s": 2.98499999998603,
+        "amplitude_counts": 22500.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 4.532000000006519,
+        "amplitude_counts": 22500.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 6.094000000040978,
+        "amplitude_counts": 22500.0,
+        "amplitude_uncertainty_counts": 37.0
+      },
+      {
+        "elapsed_s": 7.641000000061467,
+        "amplitude_counts": 22425.0,
+        "amplitude_uncertainty_counts": 0.5
+      },
+      {
+        "elapsed_s": 9.187999999965541,
+        "amplitude_counts": 22425.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 10.73499999998603,
+        "amplitude_counts": 22425.5,
+        "amplitude_uncertainty_counts": 37.5
+      },
+      {
+        "elapsed_s": 12.266000000061467,
+        "amplitude_counts": 22426.0,
+        "amplitude_uncertainty_counts": 37.5
+      },
+      {
+        "elapsed_s": 13.812999999965541,
+        "amplitude_counts": 22463.5,
+        "amplitude_uncertainty_counts": 54.1149
+      },
+      {
+        "elapsed_s": 15.344000000040978,
+        "amplitude_counts": 22463.0,
+        "amplitude_uncertainty_counts": 54.856199999999994
+      },
+      {
+        "elapsed_s": 16.891000000061467,
+        "amplitude_counts": 22425.0,
+        "amplitude_uncertainty_counts": 0.5
+      },
+      {
+        "elapsed_s": 18.43799999996554,
+        "amplitude_counts": 22426.0,
+        "amplitude_uncertainty_counts": 37.5
+      },
+      {
+        "elapsed_s": 19.98499999998603,
+        "amplitude_counts": 22500.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 21.53200000000652,
+        "amplitude_counts": 22500.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 23.04700000002049,
+        "amplitude_counts": 22500.0,
+        "amplitude_uncertainty_counts": 37.0
+      },
+      {
+        "elapsed_s": 24.57799999997951,
+        "amplitude_counts": 22500.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 26.10999999998603,
+        "amplitude_counts": 22500.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 27.65700000000652,
+        "amplitude_counts": 22500.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 29.20299999997951,
+        "amplitude_counts": 22425.0,
+        "amplitude_uncertainty_counts": 37.5
+      },
+      {
+        "elapsed_s": 30.73499999998603,
+        "amplitude_counts": 22425.5,
+        "amplitude_uncertainty_counts": 37.5
+      }
+    ],
+    "scan_duration_s": 34.656
+  },
+  {
+    "source": "fpga_delay_peak_20261028_200015_591923.json",
+    "expected": "computed",
+    "samples": [
+      {
+        "elapsed_s": 2.969000000040978,
+        "amplitude_counts": 43785.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 4.516000000061467,
+        "amplitude_counts": 43785.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 6.062999999965541,
+        "amplitude_counts": 43785.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 7.60999999998603,
+        "amplitude_counts": 43785.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 9.141000000061467,
+        "amplitude_counts": 43785.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 10.672000000020489,
+        "amplitude_counts": 43785.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 12.202999999979511,
+        "amplitude_counts": 43785.0,
+        "amplitude_uncertainty_counts": 0.5
+      },
+      {
+        "elapsed_s": 13.75,
+        "amplitude_counts": 43785.0,
+        "amplitude_uncertainty_counts": 0.5
+      },
+      {
+        "elapsed_s": 15.297000000020489,
+        "amplitude_counts": 43786.0,
+        "amplitude_uncertainty_counts": 52.5
+      },
+      {
+        "elapsed_s": 16.844000000040978,
+        "amplitude_counts": 43785.0,
+        "amplitude_uncertainty_counts": 0.5
+      },
+      {
+        "elapsed_s": 18.40700000000652,
+        "amplitude_counts": 43785.0,
+        "amplitude_uncertainty_counts": 0.5
+      },
+      {
+        "elapsed_s": 19.95299999997951,
+        "amplitude_counts": 43785.5,
+        "amplitude_uncertainty_counts": 0.7413
+      },
+      {
+        "elapsed_s": 21.48499999998603,
+        "amplitude_counts": 43890.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 23.0,
+        "amplitude_counts": 43786.0,
+        "amplitude_uncertainty_counts": 52.0
+      },
+      {
+        "elapsed_s": 24.54700000002049,
+        "amplitude_counts": 43786.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 26.07799999997951,
+        "amplitude_counts": 43786.0,
+        "amplitude_uncertainty_counts": 52.5
+      },
+      {
+        "elapsed_s": 27.625,
+        "amplitude_counts": 43785.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 29.17200000002049,
+        "amplitude_counts": 43838.0,
+        "amplitude_uncertainty_counts": 77.09519999999999
+      },
+      {
+        "elapsed_s": 30.70299999997951,
+        "amplitude_counts": 43890.0,
+        "amplitude_uncertainty_counts": 52.0
+      }
+    ],
+    "scan_duration_s": 34.656
+  },
+  {
+    "source": "fpga_delay_peak_20261028_200208_410635.json",
+    "expected": "rejected",
+    "samples": [
+      {
+        "elapsed_s": 1.452999999979511,
+        "amplitude_counts": 164633.0,
+        "amplitude_uncertainty_counts": 101.5
+      },
+      {
+        "elapsed_s": 2.23499999998603,
+        "amplitude_counts": 165141.0,
+        "amplitude_uncertainty_counts": 149.74259999999998
+      },
+      {
+        "elapsed_s": 3.0,
+        "amplitude_counts": 166056.0,
+        "amplitude_uncertainty_counts": 102.0
+      },
+      {
+        "elapsed_s": 3.7820000000065193,
+        "amplitude_counts": 166668.0,
+        "amplitude_uncertainty_counts": 102.0
+      },
+      {
+        "elapsed_s": 4.562999999965541,
+        "amplitude_counts": 167076.0,
+        "amplitude_uncertainty_counts": 0.5
+      },
+      {
+        "elapsed_s": 5.344000000040978,
+        "amplitude_counts": 167485.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 6.10999999998603,
+        "amplitude_counts": 167998.25,
+        "amplitude_uncertainty_counts": 150.85455
+      },
+      {
+        "elapsed_s": 6.891000000061467,
+        "amplitude_counts": 168716.5,
+        "amplitude_uncertainty_counts": 103.0
+      },
+      {
+        "elapsed_s": 7.672000000020489,
+        "amplitude_counts": 169538.0,
+        "amplitude_uncertainty_counts": 102.5
+      },
+      {
+        "elapsed_s": 8.437999999965541,
+        "amplitude_counts": 170156.0,
+        "amplitude_uncertainty_counts": 103.0
+      },
+      {
+        "elapsed_s": 9.202999999979511,
+        "amplitude_counts": 170672.5,
+        "amplitude_uncertainty_counts": 151.9665
+      },
+      {
+        "elapsed_s": 9.969000000040978,
+        "amplitude_counts": 171189.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 10.73499999998603,
+        "amplitude_counts": 171810.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 11.5,
+        "amplitude_counts": 172329.0,
+        "amplitude_uncertainty_counts": 152.7078
+      },
+      {
+        "elapsed_s": 12.28200000000652,
+        "amplitude_counts": 172848.5,
+        "amplitude_uncertainty_counts": 104.0
+      },
+      {
+        "elapsed_s": 13.062999999965541,
+        "amplitude_counts": 173576.0,
+        "amplitude_uncertainty_counts": 154.19039999999998
+      },
+      {
+        "elapsed_s": 13.844000000040978,
+        "amplitude_counts": 174097.0,
+        "amplitude_uncertainty_counts": 103.5
+      },
+      {
+        "elapsed_s": 14.625,
+        "amplitude_counts": 174724.0,
+        "amplitude_uncertainty_counts": 104.5
+      },
+      {
+        "elapsed_s": 15.40700000000652,
+        "amplitude_counts": 175142.0,
+        "amplitude_uncertainty_counts": 104.5
+      },
+      {
+        "elapsed_s": 16.18799999996554,
+        "amplitude_counts": 175770.0,
+        "amplitude_uncertainty_counts": 0.5
+      },
+      {
+        "elapsed_s": 16.969000000040978,
+        "amplitude_counts": 176295.0,
+        "amplitude_uncertainty_counts": 155.673
+      },
+      {
+        "elapsed_s": 17.75,
+        "amplitude_counts": 177030.0,
+        "amplitude_uncertainty_counts": 105.0
+      },
+      {
+        "elapsed_s": 18.54700000002049,
+        "amplitude_counts": 177451.5,
+        "amplitude_uncertainty_counts": 105.5
+      },
+      {
+        "elapsed_s": 19.32799999997951,
+        "amplitude_counts": 178084.5,
+        "amplitude_uncertainty_counts": 105.5
+      },
+      {
+        "elapsed_s": 20.094000000040978,
+        "amplitude_counts": 178506.0,
+        "amplitude_uncertainty_counts": 105.5
+      },
+      {
+        "elapsed_s": 20.85999999998603,
+        "amplitude_counts": 179035.0,
+        "amplitude_uncertainty_counts": 155.673
+      },
+      {
+        "elapsed_s": 21.625,
+        "amplitude_counts": 179564.0,
+        "amplitude_uncertainty_counts": 106.0
+      },
+      {
+        "elapsed_s": 22.391000000061467,
+        "amplitude_counts": 180200.0,
+        "amplitude_uncertainty_counts": 106.0
+      },
+      {
+        "elapsed_s": 23.15700000000652,
+        "amplitude_counts": 180412.5,
+        "amplitude_uncertainty_counts": 0.7413
+      },
+      {
+        "elapsed_s": 23.92200000002049,
+        "amplitude_counts": 181050.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 24.68799999996554,
+        "amplitude_counts": 181583.0,
+        "amplitude_uncertainty_counts": 157.1556
+      },
+      {
+        "elapsed_s": 25.45299999997951,
+        "amplitude_counts": 182115.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 26.219000000040978,
+        "amplitude_counts": 182542.5,
+        "amplitude_uncertainty_counts": 0.7413
+      },
+      {
+        "elapsed_s": 26.98499999998603,
+        "amplitude_counts": 182863.5,
+        "amplitude_uncertainty_counts": 214.0
+      },
+      {
+        "elapsed_s": 27.78200000000652,
+        "amplitude_counts": 183184.0,
+        "amplitude_uncertainty_counts": 107.0
+      },
+      {
+        "elapsed_s": 28.56299999996554,
+        "amplitude_counts": 183826.0,
+        "amplitude_uncertainty_counts": 0.25
+      },
+      {
+        "elapsed_s": 29.35999999998603,
+        "amplitude_counts": 184470.0,
+        "amplitude_uncertainty_counts": 107.5
+      },
+      {
+        "elapsed_s": 30.141000000061467,
+        "amplitude_counts": 184685.0,
+        "amplitude_uncertainty_counts": 0.0
+      }
+    ],
+    "scan_duration_s": 20.064
+  },
+  {
+    "source": "fpga_delay_peak_20261028_200642_598446.json",
+    "expected": "rejected",
+    "samples": [
+      {
+        "elapsed_s": 1.4689999999245629,
+        "amplitude_counts": 160400.0,
+        "amplitude_uncertainty_counts": 100.0
+      },
+      {
+        "elapsed_s": 2.25,
+        "amplitude_counts": 161102.25,
+        "amplitude_uncertainty_counts": 147.88934999999998
+      },
+      {
+        "elapsed_s": 3.015999999945052,
+        "amplitude_counts": 161604.0,
+        "amplitude_uncertainty_counts": 100.5
+      },
+      {
+        "elapsed_s": 3.780999999959022,
+        "amplitude_counts": 162409.0,
+        "amplitude_uncertainty_counts": 101.0
+      },
+      {
+        "elapsed_s": 4.547000000020489,
+        "amplitude_counts": 163216.0,
+        "amplitude_uncertainty_counts": 101.0
+      },
+      {
+        "elapsed_s": 5.312999999965541,
+        "amplitude_counts": 163620.5,
+        "amplitude_uncertainty_counts": 101.0
+      },
+      {
+        "elapsed_s": 6.077999999979511,
+        "amplitude_counts": 164430.0,
+        "amplitude_uncertainty_counts": 101.5
+      },
+      {
+        "elapsed_s": 6.843999999924563,
+        "amplitude_counts": 165039.0,
+        "amplitude_uncertainty_counts": 101.0
+      },
+      {
+        "elapsed_s": 7.608999999938533,
+        "amplitude_counts": 165548.0,
+        "amplitude_uncertainty_counts": 149.74259999999998
+      },
+      {
+        "elapsed_s": 8.390999999945052,
+        "amplitude_counts": 166056.0,
+        "amplitude_uncertainty_counts": 102.0
+      },
+      {
+        "elapsed_s": 9.172000000020489,
+        "amplitude_counts": 166770.0,
+        "amplitude_uncertainty_counts": 151.2252
+      },
+      {
+        "elapsed_s": 9.952999999979511,
+        "amplitude_counts": 167281.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 10.733999999938533,
+        "amplitude_counts": 167895.0,
+        "amplitude_uncertainty_counts": 205.0
+      },
+      {
+        "elapsed_s": 11.515999999945052,
+        "amplitude_counts": 168305.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 12.297000000020489,
+        "amplitude_counts": 168921.0,
+        "amplitude_uncertainty_counts": 102.5
+      },
+      {
+        "elapsed_s": 13.062999999965541,
+        "amplitude_counts": 169538.0,
+        "amplitude_uncertainty_counts": 51.25
+      },
+      {
+        "elapsed_s": 13.858999999938533,
+        "amplitude_counts": 170156.0,
+        "amplitude_uncertainty_counts": 103.0
+      },
+      {
+        "elapsed_s": 14.640999999945052,
+        "amplitude_counts": 170672.0,
+        "amplitude_uncertainty_counts": 152.7078
+      },
+      {
+        "elapsed_s": 15.422000000020489,
+        "amplitude_counts": 171292.5,
+        "amplitude_uncertainty_counts": 153.4491
+      },
+      {
+        "elapsed_s": 16.18799999996554,
+        "amplitude_counts": 171707.0,
+        "amplitude_uncertainty_counts": 152.7078
+      },
+      {
+        "elapsed_s": 16.95299999997951,
+        "amplitude_counts": 172432.0,
+        "amplitude_uncertainty_counts": 104.0
+      },
+      {
+        "elapsed_s": 17.718999999924563,
+        "amplitude_counts": 173264.0,
+        "amplitude_uncertainty_counts": 104.0
+      },
+      {
+        "elapsed_s": 18.483999999938533,
+        "amplitude_counts": 173680.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 19.25,
+        "amplitude_counts": 174202.0,
+        "amplitude_uncertainty_counts": 154.19039999999998
+      },
+      {
+        "elapsed_s": 20.015999999945052,
+        "amplitude_counts": 174828.5,
+        "amplitude_uncertainty_counts": 154.93169999999998
+      },
+      {
+        "elapsed_s": 20.79700000002049,
+        "amplitude_counts": 175142.5,
+        "amplitude_uncertainty_counts": 0.7413
+      },
+      {
+        "elapsed_s": 21.57799999997951,
+        "amplitude_counts": 175561.0,
+        "amplitude_uncertainty_counts": 0.5
+      },
+      {
+        "elapsed_s": 22.343999999924563,
+        "amplitude_counts": 176085.0,
+        "amplitude_uncertainty_counts": 155.673
+      },
+      {
+        "elapsed_s": 23.140999999945052,
+        "amplitude_counts": 176820.0,
+        "amplitude_uncertainty_counts": 105.0
+      },
+      {
+        "elapsed_s": 23.92200000002049,
+        "amplitude_counts": 177030.0,
+        "amplitude_uncertainty_counts": 1.0
+      },
+      {
+        "elapsed_s": 24.68799999996554,
+        "amplitude_counts": 177451.0,
+        "amplitude_uncertainty_counts": 105.5
+      },
+      {
+        "elapsed_s": 25.468999999924563,
+        "amplitude_counts": 177873.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 26.233999999938533,
+        "amplitude_counts": 178506.0,
+        "amplitude_uncertainty_counts": 105.5
+      },
+      {
+        "elapsed_s": 27.0,
+        "amplitude_counts": 178929.0,
+        "amplitude_uncertainty_counts": 106.0
+      },
+      {
+        "elapsed_s": 27.765999999945052,
+        "amplitude_counts": 179564.75,
+        "amplitude_uncertainty_counts": 106.0
+      },
+      {
+        "elapsed_s": 28.54700000002049,
+        "amplitude_counts": 179882.0,
+        "amplitude_uncertainty_counts": 157.1556
+      },
+      {
+        "elapsed_s": 29.32799999997951,
+        "amplitude_counts": 180200.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 30.108999999938533,
+        "amplitude_counts": 180625.0,
+        "amplitude_uncertainty_counts": 106.0
+      }
+    ],
+    "scan_duration_s": 20.064
+  },
+  {
+    "source": "fpga_delay_peak_20261028_201319_541749.json",
+    "expected": "computed",
+    "samples": [
+      {
+        "elapsed_s": 2.952999999979511,
+        "amplitude_counts": 21025.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 4.5,
+        "amplitude_counts": 21025.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 6.062000000034459,
+        "amplitude_counts": 21025.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 7.625,
+        "amplitude_counts": 21025.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 9.156000000075437,
+        "amplitude_counts": 21025.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 10.687000000034459,
+        "amplitude_counts": 21025.0,
+        "amplitude_uncertainty_counts": 0.5
+      },
+      {
+        "elapsed_s": 12.21799999999348,
+        "amplitude_counts": 21097.0,
+        "amplitude_uncertainty_counts": 35.5
+      },
+      {
+        "elapsed_s": 13.76500000001397,
+        "amplitude_counts": 21061.0,
+        "amplitude_uncertainty_counts": 53.373599999999996
+      },
+      {
+        "elapsed_s": 15.327999999979511,
+        "amplitude_counts": 21097.0,
+        "amplitude_uncertainty_counts": 35.5
+      },
+      {
+        "elapsed_s": 16.875,
+        "amplitude_counts": 21097.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 18.42200000002049,
+        "amplitude_counts": 21097.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 19.95299999997951,
+        "amplitude_counts": 21097.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 21.5,
+        "amplitude_counts": 21097.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 23.04700000002049,
+        "amplitude_counts": 21097.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 24.609000000054948,
+        "amplitude_counts": 21097.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 26.14000000001397,
+        "amplitude_counts": 21097.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 27.68700000003446,
+        "amplitude_counts": 21097.5,
+        "amplitude_uncertainty_counts": 0.7413
+      },
+      {
+        "elapsed_s": 29.234000000054948,
+        "amplitude_counts": 21097.0,
+        "amplitude_uncertainty_counts": 0.5
+      },
+      {
+        "elapsed_s": 30.781000000075437,
+        "amplitude_counts": 21098.0,
+        "amplitude_uncertainty_counts": 36.5
+      }
+    ],
+    "scan_duration_s": 34.656
+  },
+  {
+    "source": "fpga_delay_peak_20261028_201617_924208.json",
+    "expected": "computed",
+    "samples": [
+      {
+        "elapsed_s": 3.01500000001397,
+        "amplitude_counts": 21682.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 4.547000000020489,
+        "amplitude_counts": 21682.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 6.077999999979511,
+        "amplitude_counts": 21682.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 7.625,
+        "amplitude_counts": 21682.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 9.172000000020489,
+        "amplitude_counts": 21682.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 10.734000000054948,
+        "amplitude_counts": 21682.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 12.26500000001397,
+        "amplitude_counts": 21682.0,
+        "amplitude_uncertainty_counts": 36.5
+      },
+      {
+        "elapsed_s": 13.797000000020489,
+        "amplitude_counts": 21682.0,
+        "amplitude_uncertainty_counts": 17.75
+      },
+      {
+        "elapsed_s": 15.34299999999348,
+        "amplitude_counts": 21682.0,
+        "amplitude_uncertainty_counts": 36.5
+      },
+      {
+        "elapsed_s": 16.89000000001397,
+        "amplitude_counts": 21609.5,
+        "amplitude_uncertainty_counts": 36.5
+      },
+      {
+        "elapsed_s": 18.45299999997951,
+        "amplitude_counts": 21610.0,
+        "amplitude_uncertainty_counts": 36.5
+      },
+      {
+        "elapsed_s": 20.0,
+        "amplitude_counts": 21609.0,
+        "amplitude_uncertainty_counts": 36.5
+      },
+      {
+        "elapsed_s": 21.54700000002049,
+        "amplitude_counts": 21609.5,
+        "amplitude_uncertainty_counts": 36.5
+      },
+      {
+        "elapsed_s": 23.07799999997951,
+        "amplitude_counts": 21609.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 24.609000000054948,
+        "amplitude_counts": 21609.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 26.156000000075437,
+        "amplitude_counts": 21609.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 27.68700000003446,
+        "amplitude_counts": 21609.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 29.25,
+        "amplitude_counts": 21609.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 30.79700000002049,
+        "amplitude_counts": 21609.0,
+        "amplitude_uncertainty_counts": 0.0
+      }
+    ],
+    "scan_duration_s": 34.656
+  },
+  {
+    "source": "fpga_delay_peak_20261028_201935_338452.json",
+    "expected": "computed",
+    "samples": [
+      {
+        "elapsed_s": 3.01500000001397,
+        "amplitude_counts": 22052.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 4.547000000020489,
+        "amplitude_counts": 22052.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 6.077999999979511,
+        "amplitude_counts": 22052.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 7.609000000054948,
+        "amplitude_counts": 22052.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 9.14000000001397,
+        "amplitude_counts": 22052.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 10.687000000034459,
+        "amplitude_counts": 22052.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 12.25,
+        "amplitude_counts": 22052.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 13.797000000020489,
+        "amplitude_counts": 22015.5,
+        "amplitude_uncertainty_counts": 54.1149
+      },
+      {
+        "elapsed_s": 15.327999999979511,
+        "amplitude_counts": 21978.0,
+        "amplitude_uncertainty_counts": 37.0
+      },
+      {
+        "elapsed_s": 16.859000000054948,
+        "amplitude_counts": 22052.0,
+        "amplitude_uncertainty_counts": 36.25
+      },
+      {
+        "elapsed_s": 18.406000000075437,
+        "amplitude_counts": 21978.0,
+        "amplitude_uncertainty_counts": 37.0
+      },
+      {
+        "elapsed_s": 19.93700000003446,
+        "amplitude_counts": 21978.75,
+        "amplitude_uncertainty_counts": 0.5
+      },
+      {
+        "elapsed_s": 21.484000000054948,
+        "amplitude_counts": 21978.0,
+        "amplitude_uncertainty_counts": 0.5
+      },
+      {
+        "elapsed_s": 23.04700000002049,
+        "amplitude_counts": 21978.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 24.57799999997951,
+        "amplitude_counts": 21978.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 26.109000000054948,
+        "amplitude_counts": 21978.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 27.64000000001397,
+        "amplitude_counts": 21978.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 29.17200000002049,
+        "amplitude_counts": 21978.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 30.71799999999348,
+        "amplitude_counts": 21978.0,
+        "amplitude_uncertainty_counts": 0.0
+      }
+    ],
+    "scan_duration_s": 34.656
+  },
+  {
+    "source": "fpga_delay_peak_20261028_202232_474091.json",
+    "expected": "computed",
+    "samples": [
+      {
+        "elapsed_s": 2.969000000040978,
+        "amplitude_counts": 22202.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 4.5,
+        "amplitude_counts": 22201.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 6.047000000020489,
+        "amplitude_counts": 22201.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 7.609000000054948,
+        "amplitude_counts": 22201.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 9.172000000020489,
+        "amplitude_counts": 22201.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 10.719000000040978,
+        "amplitude_counts": 22201.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 12.25,
+        "amplitude_counts": 22201.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 13.781000000075437,
+        "amplitude_counts": 22201.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 15.312000000034459,
+        "amplitude_counts": 22201.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 16.859000000054948,
+        "amplitude_counts": 22201.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 18.406000000075437,
+        "amplitude_counts": 22201.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 19.953000000095926,
+        "amplitude_counts": 22201.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 21.5,
+        "amplitude_counts": 22201.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 23.031000000075437,
+        "amplitude_counts": 22201.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 24.56200000003446,
+        "amplitude_counts": 22201.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 26.109000000054948,
+        "amplitude_counts": 22201.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 27.67200000002049,
+        "amplitude_counts": 22201.0,
+        "amplitude_uncertainty_counts": 37.0
+      },
+      {
+        "elapsed_s": 29.219000000040978,
+        "amplitude_counts": 22183.0,
+        "amplitude_uncertainty_counts": 36.25
+      },
+      {
+        "elapsed_s": 30.76500000001397,
+        "amplitude_counts": 22201.0,
+        "amplitude_uncertainty_counts": 18.25
+      }
+    ],
+    "scan_duration_s": 34.656
+  },
+  {
+    "source": "fpga_delay_peak_20261028_203342_918794.json",
+    "expected": "computed",
+    "samples": [
+      {
+        "elapsed_s": 3.0,
+        "amplitude_counts": 22425.0,
+        "amplitude_uncertainty_counts": 37.5
+      },
+      {
+        "elapsed_s": 4.547000000020489,
+        "amplitude_counts": 22351.0,
+        "amplitude_uncertainty_counts": 0.25
+      },
+      {
+        "elapsed_s": 6.077999999979511,
+        "amplitude_counts": 22350.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 7.625,
+        "amplitude_counts": 22350.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 9.172000000020489,
+        "amplitude_counts": 22350.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 10.71799999999348,
+        "amplitude_counts": 22350.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 12.26500000001397,
+        "amplitude_counts": 22350.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 13.812000000034459,
+        "amplitude_counts": 22350.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 15.34299999999348,
+        "amplitude_counts": 22350.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 16.875,
+        "amplitude_counts": 22350.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 18.406000000075437,
+        "amplitude_counts": 22350.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 19.96799999999348,
+        "amplitude_counts": 22350.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 21.531000000075437,
+        "amplitude_counts": 22350.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 23.07799999997951,
+        "amplitude_counts": 22350.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 24.609000000054948,
+        "amplitude_counts": 22350.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 26.14000000001397,
+        "amplitude_counts": 22350.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 27.67200000002049,
+        "amplitude_counts": 22350.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 29.21799999999348,
+        "amplitude_counts": 22350.0,
+        "amplitude_uncertainty_counts": 0.0
+      },
+      {
+        "elapsed_s": 30.781000000075437,
+        "amplitude_counts": 22350.0,
+        "amplitude_uncertainty_counts": 37.0
+      }
+    ],
+    "scan_duration_s": 34.656
+  }
+]

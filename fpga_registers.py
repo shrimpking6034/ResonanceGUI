@@ -136,6 +136,9 @@ class PLLUserParameters:
     feedback_delay: float = 0.0
     feedback_gain: float = 0.0
     mode: ModeFields = field(default_factory=ModeFields)
+    # Explicit empirical correction; 1 preserves the legacy VI conversion.
+    # This is not an automatic or firmware-verified detector calibration.
+    pi_gain_scale: float = 1.0
 
     def validate(self) -> None:
         f = _range("frequency_hz", self.frequency_hz, 0.0, NCO_MAX_HZ)
@@ -155,6 +158,7 @@ class PLLUserParameters:
         _range("drive_amplitude_fraction", self.drive_amplitude_fraction, 0.0, 1.0)
         _range("feedback_delay", self.feedback_delay, 0.0, 65535.0)
         _range("feedback_gain", self.feedback_gain, 0.0, 255.999)
+        _range("pi_gain_scale", self.pi_gain_scale, 0.125, 16.0)
         self.mode.encode()
 
 
@@ -235,9 +239,9 @@ def user_parameters_to_registers(p: PLLUserParameters) -> PLLRegisterValues:
     factors = (0.0, 1.0, 1.412136/2.0, 0.5, 0.3827, 0.3090)
     c = factors[int(p.loop_order)]
     compensation = 2.0/0.89 * 8.0/(2.0*math.pi)
-    gp = c * beta * PLL_SAMPLE_PERIOD_S * compensation * 2**32
+    gp = c * beta * PLL_SAMPLE_PERIOD_S * compensation * 2**32 * p.pi_gain_scale
     gi = (c * beta * PLL_SAMPLE_PERIOD_S**2 * p.cic_rate / tau
-          * compensation * 2**8 * 2**32)
+          * compensation * 2**8 * 2**32 * p.pi_gain_scale)
     # The working Python driver's order-1 constants approximate this formula
     # near its example frequency/CIC setting. The VI formula depends on the
     # actual resonance frequency and CIC rate, so retain those terms here.

@@ -1,0 +1,63 @@
+{
+  "source": "raw_20261123_112828_PS400um_autopingpong2.csv",
+  "thresholds": [
+    {
+      "period_s": 0.025,
+      "sigma_hz": 0.019293966667183055,
+      "threshold_hz": 0.15
+    },
+    {
+      "period_s": 0.035,
+      "sigma_hz": 0.01814366062089074,
+      "threshold_hz": 0.15
+    },
+    {
+      "period_s": 0.05,
+      "sigma_hz": 0.016957812168168513,
+      "threshold_hz": 0.15
+    },
+    {
+      "period_s": 0.07,
+      "sigma_hz": 0.01474638443053405,
+      "threshold_hz": 0.15
+    },
+    {
+      "period_s": 0.1,
+      "sigma_hz": 0.011973342709469008,
+      "threshold_hz": 0.15
+    },
+    {
+      "period_s": 0.14,
+      "sigma_hz": 0.010787372676684611,
+      "threshold_hz": 0.15
+    },
+    {
+      "period_s": 0.2,
+      "sigma_hz": 0.01013698761536344,
+      "threshold_hz": 0.15
+    },
+    {
+      "period_s": 0.28,
+      "sigma_hz": 0.009357646796788148,
+      "threshold_hz": 0.15
+    },
+    {
+      "period_s": 0.4,
+      "sigma_hz": 0.01010560948509531,
+      "threshold_hz": 0.15
+    },
+    {
+      "period_s": 0.56,
+      "sigma_hz": 0.011458683088504567,
+      "threshold_hz": 0.15
+    }
+  ],
+  "expected_start_range_s": [
+    29.24,
+    29.28
+  ],
+  "expected_end_range_s": [
+    29.67,
+    29.71
+  ]
+}

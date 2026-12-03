@@ -197,7 +197,17 @@ def write_json(path, value):
     path = Path(path)
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_text(json.dumps(clean(value), ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
-    temporary.replace(path)
+    # Windows readers/indexers can briefly hold the destination without delete
+    # sharing. Retry the atomic swap, retaining the old file and recovery .tmp
+    # if access remains denied. Never fall back to truncating the live JSON.
+    for attempt in range(6):
+        try:
+            temporary.replace(path)
+            return
+        except PermissionError as exc:
+            if getattr(exc, 'winerror', None) not in (5, 32, 33) or attempt == 5:
+                raise
+            time.sleep(.05 * 2**attempt)
 
 
 SUMMARY_FIELDS = ("mode", "theory_hz", "status", "peak_hz", "f0_hz", "q", "phase_deg",

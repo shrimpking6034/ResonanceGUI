@@ -221,6 +221,9 @@ class AutoSweepMixin:
         return worker is not None and worker.isRunning()
 
     def start_auto_sweep(self, checked=False, *, directory=None):
+        if getattr(self, "_pressure_feedback_busy", lambda: False)():
+            QMessageBox.warning(self, "차압 자동 유지", "차압 자동 유지를 해제한 뒤 자동 스윕을 시작하세요.")
+            return
         if self._auto_busy():
             return
         try:

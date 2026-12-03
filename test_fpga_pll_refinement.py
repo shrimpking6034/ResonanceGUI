@@ -12,7 +12,8 @@ from types import SimpleNamespace
 import numpy as np
 from PyQt5.QtWidgets import QApplication
 from fpga_registers import PLLUserParameters, ModeFields
-from fpga_pll_refinement import ClosedLoopDelayWorker, select_amplitude_peak, magnitude_repeatability
+from fpga_pll_refinement import (
+    ClosedLoopDelayWorker, select_amplitude_peak, magnitude_repeatability, repeated_edge_rise)
 from fpga_stream_health import DeliveryMonitor
 
 
@@ -95,6 +96,52 @@ class RefinementTests(unittest.TestCase):
         rows=[dict(offset_turns=x,amplitude_counts=1000+i*100,amplitude_uncertainty_counts=1)
               for i,x in enumerate(np.linspace(-.01,.01,5))]
         with self.assertRaises(ValueError): select_amplitude_peak(rows,.25,.01)
+
+    def test_recorded_narrow_scan_edge_rise_can_request_expansion_but_not_confirm_peak(self):
+        # Edge, half-width and center points from the first two 18:59 scans.
+        def scan(values, uncertainty):
+            rows = [dict(offset_turns=x, amplitude_counts=float(a), amplitude_uncertainty_counts=u)
+                    for x,a,u in zip((-.007812,-.003906,0.,.003906,.007812),values,uncertainty)]
+            ref = rows[2]
+            return dict(half_width_turns=.007812, rows=rows, selection_failure_reason="noise",
+                        reference=ref, end_reference=dict(ref))
+        first=scan([2234,2232.5,2232,2232,2234],[0.,.74,0.,0.,0.])
+        repeat=scan([2234,2232,2232,2232.5,2233],[.5,0.,0.,.74,0.])
+        with self.assertRaises(ValueError):
+            select_amplitude_peak(first["rows"],.25,.007812)
+        self.assertIn("left",repeated_edge_rise([first,repeat]))
+        shifted=dict(repeat,end_reference=dict(repeat["reference"],amplitude_counts=2209.))
+        self.assertEqual(repeated_edge_rise([first,shifted]),{})
+
+    def test_repeatable_weak_edge_expands_then_still_checks_a_fresh_peak(self):
+        class EdgeRise(FastWorker):
+            def _scan(self,p,width,record):
+                self.width = width
+                super()._scan(p,width,record)
+
+            def _point(self,p,offset):
+                point=super()._point(p,offset)
+                if getattr(self,"width",self.half_width) <= self.half_width:
+                    amplitude=2232.+2.*(abs(offset)/self.half_width)**2
+                    uncertainty=.75 if .4*self.half_width<abs(offset)<.6*self.half_width else .5
+                else:
+                    amplitude=2532.-3000000.*(offset-.010)**2
+                    uncertainty=.5
+                point.update(amplitude_counts=amplitude,amplitude_uncertainty_counts=uncertainty)
+                return point
+        with tempfile.TemporaryDirectory() as folder:
+            c=FakeController(); worker=EdgeRise(c,directory=folder)
+            results=[]; errors=[]
+            worker.completed.connect(results.append); worker.failed.connect(errors.append)
+            worker.run()
+            self.assertEqual(errors,[])
+            self.assertAlmostEqual(c.delay,.260,delta=.002)
+            log=json.loads(Path(results[0]["path"]).read_text(encoding="utf-8"))
+            first,repeat,wider=log["attempts"]
+            self.assertEqual(first["selection_failure_reason"],"noise")
+            self.assertTrue(repeat["edge_rise_expansion"])
+            self.assertEqual(wider["half_width_turns"],2*repeat["half_width_turns"])
+            self.assertTrue(wider["candidate_verification"]["accepted"])
 
     def test_initial_agc_transient_is_waited_out_before_scan(self):
         class Transient(FastWorker):
@@ -273,10 +320,13 @@ class RefinementTests(unittest.TestCase):
             self.assertAlmostEqual(c.delay,.25)
             self.assertTrue(c.last_parameters.mode.enable_agc)
 
-    def test_verification_cannot_hide_large_change_behind_noise(self):
+    def test_high_noise_cannot_authorize_an_unresolved_interleaved_peak(self):
         class Changes(FastWorker):
             verifying=False
             direction=1
+            def _stabilize(self,p,report):
+                self.verifying=False
+                super()._stabilize(p,report)
             def _scan(self,p,width,record):
                 super()._scan(p,width,record)
                 self.verifying=True
@@ -291,7 +341,40 @@ class RefinementTests(unittest.TestCase):
                 c=FakeController(); worker=Changes(c,directory=folder); worker.direction=direction
                 errors=[]; worker.failed.connect(errors.append); worker.run()
                 self.assertIn("재측정 불일치",errors[0])
+                log=json.loads(next(Path(folder).glob("*.json")).read_text(encoding="utf-8"))
+                self.assertFalse(log["accepted"])
+                self.assertEqual(len(log["attempts"]),2)
+                for scan in log["attempts"]:
+                    verification=scan["candidate_verification"]
+                    self.assertFalse(verification["accepted"])
+                    self.assertIn("candidate_not_above_both_edges",verification["failure_reasons"])
                 self.assertAlmostEqual(c.delay,.25)
+
+    def test_transient_peak_mismatch_gets_one_independent_rescan(self):
+        class ChangesOnce(FastWorker):
+            fail_next=False
+            def _scan(self,p,width,record):
+                super()._scan(p,width,record)
+                self.fail_next=not record.get("verification_retry",False)
+            def _point(self,p,offset):
+                row=super()._point(p,offset)
+                if self.fail_next:
+                    self.fail_next=False
+                    row["amplitude_counts"]*=.989
+                return row
+        with tempfile.TemporaryDirectory() as folder:
+            c=FakeController(); worker=ChangesOnce(c,directory=folder)
+            results=[]; errors=[]
+            worker.completed.connect(results.append); worker.failed.connect(errors.append)
+            worker.run()
+            self.assertEqual(errors,[])
+            self.assertAlmostEqual(c.delay,.252,delta=.0006)
+            log=json.loads(Path(results[0]["path"]).read_text(encoding="utf-8"))
+            first,retry=log["attempts"]
+            self.assertFalse(first["candidate_verification"]["accepted"])
+            self.assertTrue(retry["candidate_verification"]["accepted"])
+            self.assertEqual(retry["half_width_turns"],first["half_width_turns"])
+            self.assertEqual(retry["acquisition_order_offsets"],first["acquisition_order_offsets"][::-1])
 
     def test_quantized_interior_plateau_keeps_original_delay(self):
         # Regression: measured 2026-10-15 scan; 318/319-count magnitude steps.

@@ -149,6 +149,75 @@ class SameLayoutFPGATests(unittest.TestCase):
         self.state_patch.start()
         self.addCleanup(self.state_patch.stop)
 
+    def test_pi_multiplier_stages_without_writes_and_requires_restart(self):
+        fake = FakeFPGA()
+        with patch.object(FPGAMainWindow, "_connect_hardware",
+                          lambda window: setattr(window, 'fpga', fake)):
+            window = FPGAMainWindow()
+        try:
+            self.assertEqual(window.fpga_pi_scale_spin.value(), 1.)
+            self.assertIn('fpga_pi_scale_spin', window._settings_widgets())
+            fake.apply_parameters(window._fpga_parameters())
+            fake.start_tracking()
+            window.pll_enable_btn.blockSignals(True)
+            window.pll_enable_btn.setChecked(True)
+            window.pll_enable_btn.blockSignals(False)
+            with patch.object(fake, 'write_named', wraps=fake.write_named) as writes:
+                window.fpga_pi_scale_spin.setValue(1.5)
+                writes.assert_not_called()
+            self.assertEqual(fake.last_parameters.pi_gain_scale, 1.)
+            self.assertEqual(window._fpga_parameters().pi_gain_scale, 1.5)
+            self.assertIn('PLL 재시작 필요', window.pll_locked_label.text())
+            with patch.object(QMessageBox, 'warning') as warning:
+                window.measure_fpga_step_response()
+                warning.assert_called_once()
+            self.assertIsNone(window.fpga_response_worker)
+            window._last_step_response = SimpleNamespace(bandwidth_hz=5., tau_s=.03, accepted=True)
+            p = fake.last_parameters
+            window._last_step_response_context = dict(target_bandwidth_hz=p.loop_bandwidth_hz,
+                center_frequency_hz=p.frequency_hz, base_delay_turns=p.pll_delay_turns,
+                cic_rate=p.cic_rate, cic_bit_shift=p.cic_bit_shift, agc_enabled=p.mode.enable_agc,
+                drive_fraction=p.drive_amplitude_fraction, resonator_q=p.resonator_q, pi_gain_scale=1.)
+            self.assertEqual(window._capture_measurement_metadata(False)['FPGA_PLL_measured_closed_loop_bandwidth_Hz'], 5.)
+            fake.last_parameters = replace(p, pi_gain_scale=1.5)
+            self.assertTrue(np.isnan(window._capture_measurement_metadata(False)['FPGA_PLL_measured_closed_loop_bandwidth_Hz']))
+        finally:
+            window.close()
+
+    def test_step_report_uses_capture_settings_and_does_not_call_fit_target_success(self):
+        from dataclasses import asdict
+        fake = FakeFPGA()
+        with patch.object(FPGAMainWindow, "_connect_hardware",
+                          lambda window: setattr(window, 'fpga', fake)):
+            window = FPGAMainWindow()
+        try:
+            window.pll_target_bw_spin.setValue(160.)
+            p = window._fpga_parameters()
+            fake.apply_parameters(p)
+            t = np.arange(0., 3., .001)
+            y = np.full_like(t, p.frequency_hz)
+            mask = (t >= .5) & (t < 2.2)
+            y[mask] += 1-np.exp(-(t[mask]-.5)/.03)
+            y[t >= 2.2] += np.exp(-(t[t >= 2.2]-2.2)/.03)
+            payload = dict(time_s=t, frequency_hz=y, step_time_s=.5, restore_time_s=2.2,
+                delay_step_turns=.0005, base_delay_turns=p.pll_delay_turns,
+                applied_parameters=asdict(p), segment=np.full(len(t),'test'))
+            fake.last_parameters = replace(p, pi_gain_scale=1.5)
+            with patch('resonance_fpga_gui.save_step_response', return_value=('test.csv','test.json','test.png')) as save, \
+                 patch.object(window, '_finish_fpga_step_response_worker'), \
+                 patch.object(QMessageBox, 'warning') as warning, \
+                 patch.object(QMessageBox, 'information') as information:
+                window._on_fpga_step_response(payload)
+            metadata = save.call_args.args[5]
+            self.assertEqual(metadata['pi_gain_scale'], 1.)
+            self.assertTrue(metadata['bandwidth_assessment']['model_accepted'])
+            self.assertFalse(metadata['bandwidth_assessment']['target_bandwidth_met'])
+            self.assertIn('목표 BW 미달성', window.fpga_step_response_label.text())
+            warning.assert_called_once()
+            information.assert_not_called()
+        finally:
+            window.close()
+
     def test_sweep_and_plotter_use_original_layout(self):
         fake = FakeFPGA()
         dialogs = []
@@ -230,13 +299,14 @@ class SameLayoutFPGATests(unittest.TestCase):
             self.assertGreater(window.received_sample_count, 128)
             self.assertTrue(window.baseline_active)
             window.stop_baseline_test()
-            directions = []
-            with patch.object(window, "_pingpong_apply_direction",
-                              lambda forward: directions.append(forward)), patch.object(
-                                  window, "zero_daq_channels", lambda: None):
-                window.start_pingpong()
+            with patch.object(window, "_write_pressure_pair") as write, \
+                 patch.object(window, "start_plotter") as start_plotter, \
+                 patch.object(window, "zero_daq_channels"):
+                window.pp_start_btn.click()
                 self.assertTrue(window.pingpong_active)
-                self.assertEqual(directions, [True])
+                self.assertTrue(window.pressure_apply_btn.isEnabled())
+                write.assert_not_called()
+                start_plotter.assert_not_called()
                 window.stop_pingpong()
         finally:
             window.close()
