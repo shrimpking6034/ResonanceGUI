@@ -19,14 +19,14 @@ A Python desktop application for resonator frequency sweeps, resonance fitting, 
 
 ### 설치
 
-HF2LI 연동 코드는 Windows 64비트 LabOne DLL 경로를 사용합니다. 실제 장비 측정은 Windows 64비트 환경을 기준으로 준비하세요. 소스의 타입 문법을 위해 Python 3.10 이상을 사용하세요. 의존성 버전은 현재 저장소에서 고정하지 않습니다.
+Python 3.10 이상을 사용하세요. HF2LI로 측정하려면 64비트 Windows와 LabOne이 필요합니다.
 
 프로젝트 폴더에서 PowerShell을 열고 실행합니다.
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --upgrade pip
-.\.venv\Scripts\python.exe -m pip install numpy scipy pandas PyQt5 pyqtgraph matplotlib
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
 NI-DAQ 기능을 사용할 경우 Python 패키지와 별도로 NI-DAQmx 드라이버도 설치해야 합니다.
@@ -45,25 +45,25 @@ C:\Program Files\Zurich Instruments\LabOne\API\C\lib\ziAPI-win64.dll
 
 ### 실행
 
-아래 명령은 프로젝트 폴더에서 실행합니다.
+파일 탐색기에서 아래 `.bat` 파일을 더블클릭하거나 프로젝트 폴더의 PowerShell에서 실행하세요.
 
-| 용도 | 명령 | Windows 실행 파일 |
-| --- | --- | --- |
-| HF2LI 메인 GUI | `.\.venv\Scripts\python.exe resonance_gui.py` | `Run_HF2LI_ResonanceGUI.bat` |
-| FPGA 메인 GUI | `.\.venv\Scripts\python.exe resonance_fpga_gui.py` | `Run_FPGA_ResonanceGUI.bat` |
-| FPGA 전용 GUI 및 시뮬레이터 | `.\.venv\Scripts\python.exe fpga_resonance_gui.py` | — |
-| 기준 잡음 오프라인 분석 | `.\.venv\Scripts\python.exe baseline_offline_gui.py` | `Run_Baseline_Offline.bat` |
-| 입자 신호 검토 | `.\.venv\Scripts\python.exe particle_review_gui.py` | `particle_review.pyw` |
-| 핑퐁 논문용 분석 | `.\.venv\Scripts\python.exe pingpong_review_gui.py` | `Run_PingPong_Review.bat` |
-| 스윕 비교 | `.\.venv\Scripts\python.exe sweep_comparison_gui.py` | `Run_Sweep_Comparison.bat` |
+| 용도 | Windows 실행 파일 |
+| --- | --- |
+| HF2LI 메인 GUI | `Run_HF2LI_ResonanceGUI.bat` |
+| FPGA 메인 GUI | `Run_FPGA_ResonanceGUI.bat` |
+| FPGA 전용 GUI 및 시뮬레이터 | `Run_FPGA_Simulator.bat` |
+| 기준 잡음 오프라인 분석 | `Run_Baseline_Offline.bat` |
+| 입자 신호 검토 | `Run_Particle_Review.bat` |
+| 핑퐁 논문용 분석 | `Run_PingPong_Review.bat` |
+| 스윕 비교 | `Run_Sweep_Comparison.bat` |
 
-`.bat` 파일은 PATH의 `python`을 사용합니다. 가상환경을 사용하려면 먼저 활성화하거나 위의 명시적 경로 명령을 사용하세요. 장비 없이 FPGA 동작 흐름을 살펴보려면 `fpga_resonance_gui.py`의 `Simulator` 모드를 사용합니다.
+실행 파일은 프로젝트의 `.venv\Scripts\python.exe`를 우선 사용하고, 해당 파일이 없으면 PATH의 `python`을 사용합니다. 장비 없이 FPGA 동작을 살펴보려면 `Run_FPGA_Simulator.bat`를 실행한 뒤 `Simulator` 모드를 선택하세요.
 
-저장된 CSV를 바로 여는 예시:
+PowerShell에서 저장된 CSV를 바로 열 수 있습니다.
 
 ```powershell
-.\.venv\Scripts\python.exe baseline_offline_gui.py "path\to\recording.csv"
-.\.venv\Scripts\python.exe particle_review_gui.py "path\to\recording.csv"
+.\Run_Baseline_Offline.bat "path\to\recording.csv"
+.\Run_Particle_Review.bat "path\to\recording.csv"
 ```
 
 ### 장비 연결 및 측정 순서
@@ -94,7 +94,7 @@ PC 네트워크 인터페이스 및 방화벽 설정을 측정 환경과 맞추�
 - 기준 잡음 및 입자 분석의 핵심 입력 열은 `Time_s`와 `Frequency_Hz`입니다. 기준 잡음 분석에는 중복 없이 증가하는 시간값과 유한한 수치가 필요합니다.
 - 스윕 및 분석 도구는 기능에 따라 CSV, NPZ, JSON과 그래프 파일을 저장합니다. 저장 위치는 각 도구의 내보내기 기능에서 선택합니다.
 - 소스 실행 시 GUI 상태는 `.resonance_state/`에 보관됩니다.
-- 원시 측정 CSV와 `outputs/`, `diagnostics/` 등은 `.gitignore`로 제외됩니다. 실험 데이터는 별도로 백업하세요.
+- 원시 측정 CSV와 `outputs/`, `diagnostics/` 등의 생성 산출물은 `.gitignore`로 제외됩니다. 실험 데이터는 별도로 백업하세요.
 
 ### 코드 구성 및 검증
 
@@ -130,14 +130,14 @@ PC 네트워크 인터페이스 및 방화벽 설정을 측정 환경과 맞추�
 
 ### Installation
 
-Prepare a 64-bit Windows environment for hardware measurements: the HF2LI integration uses a Windows 64-bit LabOne DLL. Use Python 3.10 or later for the source syntax. Dependency versions are currently unpinned.
+Use Python 3.10 or later. HF2LI measurements require 64-bit Windows and LabOne.
 
 Open PowerShell in the project directory:
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --upgrade pip
-.\.venv\Scripts\python.exe -m pip install numpy scipy pandas PyQt5 pyqtgraph matplotlib
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
 For NI-DAQ features, install the NI-DAQmx driver as well as its Python package:
@@ -156,25 +156,25 @@ Check `DLL_PATH` in that module if LabOne is installed elsewhere. This project's
 
 ### Running the tools
 
-Run these commands from the project directory:
+Double-click a launcher in File Explorer or run it from PowerShell in the project directory.
 
-| Tool | Command | Windows launcher |
-| --- | --- | --- |
-| HF2LI main GUI | `.\.venv\Scripts\python.exe resonance_gui.py` | `Run_HF2LI_ResonanceGUI.bat` |
-| FPGA main GUI | `.\.venv\Scripts\python.exe resonance_fpga_gui.py` | `Run_FPGA_ResonanceGUI.bat` |
-| Dedicated FPGA GUI and simulator | `.\.venv\Scripts\python.exe fpga_resonance_gui.py` | — |
-| Offline baseline analysis | `.\.venv\Scripts\python.exe baseline_offline_gui.py` | `Run_Baseline_Offline.bat` |
-| Particle signal review | `.\.venv\Scripts\python.exe particle_review_gui.py` | `particle_review.pyw` |
-| Ping-pong figure review | `.\.venv\Scripts\python.exe pingpong_review_gui.py` | `Run_PingPong_Review.bat` |
-| Sweep comparison | `.\.venv\Scripts\python.exe sweep_comparison_gui.py` | `Run_Sweep_Comparison.bat` |
+| Tool | Windows launcher |
+| --- | --- |
+| HF2LI main GUI | `Run_HF2LI_ResonanceGUI.bat` |
+| FPGA main GUI | `Run_FPGA_ResonanceGUI.bat` |
+| Dedicated FPGA GUI and simulator | `Run_FPGA_Simulator.bat` |
+| Offline baseline analysis | `Run_Baseline_Offline.bat` |
+| Particle signal review | `Run_Particle_Review.bat` |
+| Ping-pong figure review | `Run_PingPong_Review.bat` |
+| Sweep comparison | `Run_Sweep_Comparison.bat` |
 
-Batch launchers use `python` from PATH. Activate the virtual environment first, or use the explicit commands above. To explore the FPGA workflow without hardware, use `Simulator` mode in `fpga_resonance_gui.py`.
+Launchers use the project's `.venv\Scripts\python.exe` when available and fall back to `python` on PATH. To explore the FPGA workflow without hardware, run `Run_FPGA_Simulator.bat` and select `Simulator` mode.
 
-The baseline and particle review GUIs also accept a CSV path:
+To open a saved CSV directly from PowerShell, pass its path to the launcher.
 
 ```powershell
-.\.venv\Scripts\python.exe baseline_offline_gui.py "path\to\recording.csv"
-.\.venv\Scripts\python.exe particle_review_gui.py "path\to\recording.csv"
+.\Run_Baseline_Offline.bat "path\to\recording.csv"
+.\Run_Particle_Review.bat "path\to\recording.csv"
 ```
 
 ### Hardware setup and workflow
@@ -205,12 +205,12 @@ Match the PC network interface and firewall settings to the measurement setup. T
 - The core input columns for baseline and particle analysis are `Time_s` and `Frequency_Hz`. Baseline analysis requires strictly increasing timestamps and finite numeric values.
 - Sweep and analysis tools export CSV, NPZ, JSON, and graph files depending on the feature. Choose the destination through each tool's export controls.
 - GUI state is stored in `.resonance_state/` when running from source.
-- Raw measurement CSV files and folders such as `outputs/` and `diagnostics/` are excluded by `.gitignore`. Back up experimental data separately.
+- `.gitignore` excludes raw measurement CSV files and generated artifacts in directories such as `outputs/` and `diagnostics/`. Back up experimental data separately.
 
 ### Offline particle review
 
 Offline Particle Review now shares its detector with the live GUI. Open
-`particle_review.pyw`, select a 4–10 peak mode or the legacy single-dip mode,
+`Run_Particle_Review.bat`, select a 4–10 peak mode or the legacy single-dip mode,
 check the particle-free initial blank, and run **빠른 블록 분석**. Detection SG
 settings are separate from the SG comparison tab. **실시간 방식 재생** runs
 the same snapshots at 0.25 s intervals without waiting in wall-clock time;
@@ -247,8 +247,8 @@ results to obtain the new bounds; saved manual selections remain unchanged.
 To benchmark full files and compare their first 120 seconds against replay:
 
 ```powershell
-python benchmark_particle_review.py PS400um_pingpong --last 5
-python -m unittest test_particle_detection_shared test_live_particle_mode7 test_live_performance
+.\.venv\Scripts\python.exe benchmark_particle_review.py PS400um_pingpong --last 5
+.\.venv\Scripts\python.exe -m unittest test_particle_detection_shared test_live_particle_mode7 test_live_performance
 ```
 
 ### Source layout and validation

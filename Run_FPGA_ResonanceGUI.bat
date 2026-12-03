@@ -1,4 +1,9 @@
 @echo off
-cd /d "%~dp0"
-python resonance_fpga_gui.py
-if errorlevel 1 pause
+setlocal
+cd /d "%~dp0" || exit /b 1
+set "PYTHON=python"
+if exist ".venv\Scripts\python.exe" set "PYTHON=%~dp0.venv\Scripts\python.exe"
+"%PYTHON%" "resonance_fpga_gui.py" %*
+set "RUN_EXIT_CODE=%ERRORLEVEL%"
+if not "%RUN_EXIT_CODE%"=="0" pause
+exit /b %RUN_EXIT_CODE%

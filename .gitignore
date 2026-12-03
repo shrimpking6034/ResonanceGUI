@@ -5,7 +5,6 @@
 !/.gitignore
 !/README.md
 !/*.py
-!/*.pyw
 !/*.bat
 !/.env.example
 !/pyproject.toml
